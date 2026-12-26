@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240">
+  <defs>
+    <linearGradient id="dsky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="52%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+    <linearGradient id="mesa" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#b45309"/>
+      <stop offset="100%" stop-color="#7c2d12"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#dsky)"/>
+  <circle cx="485" cy="72" r="38" fill="#fef3c7" opacity="0.92"/>
+  <!-- Redrock mesas -->
+  <polygon points="0,164 42,102 126,102 162,164" fill="url(#mesa)"/>
+  <polygon points="180,168 232,112 318,112 356,168" fill="#9a3412"/>
+  <polygon points="440,168 492,94 585,94 640,168" fill="url(#mesa)"/>
+  <!-- Golden dunes -->
+  <path d="M0 162 Q160 132 320 162 T640 154 L640 240 L0 240 Z" fill="#d97706"/>
+  <path d="M0 176 Q190 150 385 182 T640 172 L640 240 L0 240 Z" fill="#f59e0b"/>
+  <!-- Saguaro cacti silhouettes -->
+  <g fill="#166534">
+    <rect x="74" y="138" width="9" height="42" rx="4.5"/>
+    <path d="M74 156 H64 V144 H69 V151 H74 Z"/>
+    <path d="M83 152 H93 V140 H88 V147 H83 Z"/>
+    <rect x="556" y="132" width="10" height="46" rx="5"/>
+    <path d="M556 152 H545 V140 H550 V147 H556 Z"/>
+  </g>
+  <!-- Desert tarmac sweep -->
+  <polygon points="175,240 296,162 360,162 495,240" fill="#44403c"/>
+  <line x1="328" y1="164" x2="334" y2="238" stroke="#fbbf24" stroke-width="5" stroke-dasharray="14 10"/>
+</svg>

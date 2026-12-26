@@ -1,5 +1,7 @@
 import type { KartCustomization, WeaponId, AbilityId } from './catalog';
+import type { CombatHitKind } from './crash';
 import type { MapId } from './maps';
+import type { GestureEvent } from './gestures';
 
 export type RoomPhase = 'lobby' | 'countdown' | 'racing' | 'finished';
 
@@ -31,6 +33,7 @@ export interface RacerSyncState {
   speed: number;
   steer: number;
   headingOffset: number;
+  crash?: import('./crash').Crash | null;
   spinTimer: number;
   boostTimer: number;
   shieldTimer: number;
@@ -42,27 +45,31 @@ export interface RacerSyncState {
 
 export interface WorldHazardEvent {
   eventId: string;
-  kind: 'oil' | 'rocket' | 'shock' | 'ice' | 'mine' | 'sonic' | 'ability';
+  kind: 'oil' | 'rocket' | 'shock' | 'ice' | 'mine' | 'sonic' | 'ability' | 'sawblade' | 'caltrop' | 'napalm' | 'mortar';
   ownerId: string;
   weaponId?: WeaponId;
   abilityId?: AbilityId;
   s: number;
   lat: number;
   targetId?: string;
+  cruiseAlt?: number;
+  cruiseSpeed?: number;
 }
 
 export type ClientMessage =
-  | { type: 'room:create'; name: string; customization: KartCustomization }
+  | { type: 'room:course'; mapId?: MapId }
+  | { type: 'room:create'; mapId?: MapId; name: string; customization: KartCustomization }
   | { type: 'room:join'; code: string; name: string; customization: KartCustomization }
   | { type: 'room:update'; customization: KartCustomization; name?: string }
   | { type: 'room:ready'; ready: boolean }
   | { type: 'room:start' }
   | { type: 'room:leave' }
   | { type: 'room:rematch' }
+  | { type: 'race:gesture'; event: GestureEvent }
   | { type: 'race:state'; state: RacerSyncState }
   | { type: 'race:event'; event: WorldHazardEvent }
   | { type: 'race:pickup'; crateIndex: number }
-  | { type: 'race:hit'; targetId: string; kind: 'rocket' | 'oil' | 'shock' | 'emp' | 'ice' | 'mine' | 'sonic'; eventId: string }
+  | { type: 'race:hit'; targetId: string; kind: CombatHitKind; eventId: string }
   | { type: 'race:finish'; finishTime: number };
 
 export type ServerMessage =
@@ -72,10 +79,11 @@ export type ServerMessage =
   | { type: 'room:left' }
   | { type: 'race:countdown'; seconds: number; startAt: number; mapId: MapId }
   | { type: 'race:go'; startAt: number }
+  | { type: 'race:gesture'; event: GestureEvent }
   | { type: 'race:state'; state: RacerSyncState }
   | { type: 'race:event'; event: WorldHazardEvent }
   | { type: 'race:pickup'; crateIndex: number; ownerId: string; respawnAt: number }
-  | { type: 'race:hit'; targetId: string; kind: 'rocket' | 'oil' | 'shock' | 'emp' | 'ice' | 'mine' | 'sonic'; eventId: string; ownerId: string }
+  | { type: 'race:hit'; targetId: string; kind: CombatHitKind; eventId: string; ownerId: string }
   | { type: 'race:finished'; results: Array<{ id: string; name: string; finishTime: number | null; rank: number }> };
 
 export interface ServerRoom {

@@ -1,0 +1,4 @@
+{
+  "_comment": "Drop licensed meme audio clips (.mp3/.wav/.ogg) into /public/audio/memes/ and list them under category keys ('hit', 'taunt', 'boost', 'ability', 'overtake', 'finish') or '<characterId>_<category>' (e.g. 'kira_hit'). Example: \"hit\": [\"sparrow-ouch.mp3\", \"emotional-damage.mp3\"], \"overtake\": [\"why-are-you-running.mp3\"].",
+  "clips": {}
+}

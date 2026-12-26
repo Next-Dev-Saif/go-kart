@@ -1,15 +1,48 @@
+import { electricArcStreaks, impactStreaks } from './combatVisuals';
+import { GridIntro } from './gridIntro';
+import { gridDuration, LIGHTS_SECONDS } from './gridTiming';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { generateBiomeEnvironmentTexture } from './biomeEnvironment';
+import {
+  createFocusUniformState,
+  loadFocusQuality,
+  saveFocusQuality,
+  updateFocusUniforms,
+  type FocusQualityTier,
+  type InFocusUniformState,
+} from './inFocusShader';
+import { updateFocusSceneryLodTier } from './focusScenery';
 import {
   CHARACTERS,
   PAINTS,
   WEAPONS,
   getCharacter,
   getWeapon,
+  type AbilityId,
   type KartCustomization,
   type WeaponId,
 } from './catalog';
-import { GameAudio } from './audio';
+import { GameAudio, type SpatialAudioOptions } from './audio';
+import { CRASH_PROFILES, computeCrashPose, type CombatHitKind } from './crash';
+import {
+  COMBAT_FEED_TTL_SEC,
+  formatImpactVerb,
+  formatWeaponOrAbilityLabel,
+  pruneCombatFeed,
+  pushCombatFeedItem,
+  type CombatBroadcastSource,
+  type CombatFeedItem,
+} from './combatFeed';
+import { updateKartWheels } from './kartMotion';
+import { loadRacingModels } from './racingAssets';
+import { animateDriver } from './driverAnimation';
+import { DriverDirector } from './driverDirector';
+import { type GestureEvent } from './gestures';
+import { computeSpatialCue, type SpatialDirection, type SpatialVec3 } from './spatialAudio';
+import { VOICE_PROFILES, VoiceDirector, type SpeechCategory, type VoiceCallout } from './voices';
+import { RaceCamera, type CameraComfort } from './raceCamera';
+import { RACE_TUNING } from './raceTuning';
+import { pickupScale } from './pickupPresentation';
 import { buildKartRig, type KartRig } from './kartModel';
 import {
   activateCharacterAbility,
@@ -18,8 +51,9 @@ import {
   computeRanks,
   createRacerEntity,
   getProgressPercent,
-  pickRocketTarget,
+  pickRocketTargets,
   resolveKartCollisions,
+  stepLoftedRocketFlight,
   stepRacerPhysics,
   type ControlInput,
   type RacerEntity,
@@ -28,12 +62,18 @@ import type { PlayerLobbyInfo, RacerSyncState, WorldHazardEvent } from './protoc
 import {
   REPLAY_CAMERAS,
   ReplayRecorder,
+  computeActiveReplayEntities,
+  computeReplayCrateRespawns,
+  extractReplayMissiles,
   loadReplayFromStorage,
   resolveCinematicSubCamera,
   sampleReplayFrame,
   saveReplayToStorage,
   type ReplayCameraMode,
   type ReplayData,
+  type ReplayEvent,
+  type ReplayMissileMeta,
+  type ReplayVoiceEvent,
 } from './replay';
 import {
   getActiveObstacleLat,
@@ -42,12 +82,16 @@ import {
   saveSelectedMap,
   type MapId,
 } from './maps';
-import { createProceduralTextures, type ProceduralTexturePack } from './textures';
+import {
+  createProceduralTextures,
+  upgradeBannerAtlasWithThumbnails,
+  type ProceduralTexturePack,
+} from './textures';
 import { BOOST_PADS, START_S, WALL_HALF_WIDTH, WEAPON_CRATES, roadToWorld, sampleTrack } from './trackMath';
 import { buildWorldByMapId } from './themedWorlds';
 import type { WorldHandles } from './worldBuilder';
 
-export type EngineMode = 'title' | 'garage' | 'lobby' | 'countdown' | 'playing' | 'paused' | 'gameover' | 'replay';
+export type EngineMode = 'title' | 'garage' | 'lobby' | 'intro' | 'countdown' | 'playing' | 'paused' | 'gameover' | 'replay';
 export type CameraStyle = 'chase' | 'far' | 'hood';
 
 export interface HudSnapshot {
@@ -58,6 +102,7 @@ export interface HudSnapshot {
   progressPct: number;
   raceTime: number;
   countdown: number;
+  gridIndex: number;
   heldWeapon: WeaponId | null;
   abilityCooldown: number;
   abilityMaxCooldown: number;
@@ -65,13 +110,29 @@ export interface HudSnapshot {
   topSpeedKmh: number;
   hitsLanded: number;
   muted: boolean;
+  voicesEnabled: boolean;
+  bgmEnabled: boolean;
+  comfort: CameraComfort;
+  focusQuality: FocusQualityTier;
+  driverReaction: string | null;
+  voiceCallout: {
+    racerId: string;
+    racerName: string;
+    text: string;
+    color: string;
+    isPlayer: boolean;
+    category: SpeechCategory;
+    direction?: SpatialDirection;
+  } | null;
+  driftCharge: number;
+  boosting: boolean;
   cameraStyle: CameraStyle;
   isMultiplayer: boolean;
   currentMapId: MapId;
   standings: Array<{
     id: string;
     name: string;
-    characterId: string;
+    characterId: KartCustomization['characterId'];
     rank: number;
     finishTime: number | null;
     isPlayer: boolean;
@@ -80,6 +141,7 @@ export interface HudSnapshot {
   minimapRacers: Array<{ id: string; x: number; z: number; isPlayer: boolean; color: string }>;
   bannerText: string | null;
   bannerTone: 'info' | 'boost' | 'hit' | 'warn';
+  combatFeed: CombatFeedItem[];
   pickupReveal: { weaponId: WeaponId; remaining: number } | null;
   hasReplay: boolean;
   replayTime: number;
@@ -90,6 +152,8 @@ export interface HudSnapshot {
   replayActiveCamera: ReplayCameraMode;
   replayFocusIndex: number;
   replayRacers: Array<{ name: string; isPlayer: boolean }>;
+  replayMissiles: ReplayMissileMeta[];
+  replayActiveMissileId: string | null;
 }
 
 interface ActiveRocket {
@@ -98,16 +162,24 @@ interface ActiveRocket {
   targetId: string | null;
   s: number;
   lat: number;
+  y: number;
+  startY: number;
+  cruiseAlt: number;
+  pitchAngle: number;
+  age: number;
   speed: number;
   ttl: number;
+  spinAngle: number;
   flippedIds: Set<string>;
   mesh: THREE.Group;
+  spinGroup: THREE.Group;
+  flameGroup: THREE.Group;
 }
 
 interface ActiveOil {
   eventId: string;
   ownerId: string;
-  kind: 'oil' | 'ice' | 'mine';
+  kind: 'oil' | 'ice' | 'mine' | 'caltrop' | 'napalm';
   s: number;
   lat: number;
   ttl: number;
@@ -115,6 +187,38 @@ interface ActiveOil {
   pulseCore?: THREE.Mesh;
   pulseRing?: THREE.Mesh;
   age: number;
+}
+
+interface ActiveSawblade {
+  eventId: string;
+  ownerId: string;
+  s: number;
+  lat: number;
+  speed: number;
+  latVel: number;
+  ttl: number;
+  bounced: boolean;
+  mesh: THREE.Group;
+}
+
+interface ActiveMortar {
+  eventId: string;
+  ownerId: string;
+  startS: number;
+  targetS: number;
+  startLat: number;
+  targetLat: number;
+  age: number;
+  flightDuration: number;
+  shellMesh: THREE.Mesh;
+  reticleMesh: THREE.Mesh;
+}
+
+interface ActiveHarpoon {
+  ownerId: string;
+  targetId: string;
+  ttl: number;
+  mesh: THREE.Mesh;
 }
 
 interface VfxSprite {
@@ -147,8 +251,23 @@ interface Particle {
   color: THREE.Color;
 }
 
-interface ShockwaveRing {
+interface ImpactSpray {
   mesh: THREE.Mesh;
+  age: number;
+  duration: number;
+  maxScale: number;
+}
+
+interface SonicWavePulse {
+  group: THREE.Group;
+  forward: THREE.Vector3;
+  age: number;
+  duration: number;
+  maxScale: number;
+}
+
+interface ElectricArcPulse {
+  group: THREE.Group;
   age: number;
   duration: number;
   maxScale: number;
@@ -158,6 +277,7 @@ function disposeObject3D(root: THREE.Object3D): void {
   const seenGeo = new Set<THREE.BufferGeometry>();
   const seenMat = new Set<THREE.Material>();
   root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
     const m = obj as THREE.Mesh;
     if (m.geometry && !seenGeo.has(m.geometry)) {
       seenGeo.add(m.geometry);
@@ -180,10 +300,11 @@ function disposeObject3D(root: THREE.Object3D): void {
 
 export interface EngineCallbacks {
   onHudUpdate: (snap: HudSnapshot) => void;
+  onEmitGesture?: (event: GestureEvent) => void;
   onEmitState?: (state: RacerSyncState) => void;
   onEmitEvent?: (event: WorldHazardEvent) => void;
   onEmitPickup?: (crateIndex: number) => void;
-  onEmitHit?: (targetId: string, kind: 'rocket' | 'oil' | 'shock' | 'emp' | 'ice' | 'mine' | 'sonic', eventId: string) => void;
+  onEmitHit?: (targetId: string, kind: CombatHitKind, eventId: string) => void;
   onEmitFinish?: (finishTime: number) => void;
 }
 
@@ -205,6 +326,10 @@ export class GameEngine {
   private dirLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private textures: ProceduralTexturePack;
+  private focusQuality: FocusQualityTier;
+  private focusUniforms: InFocusUniformState;
+  private pmremCache = new Map<MapId, THREE.Texture>();
+  private elapsedFocusTime = 0;
   private world: WorldHandles;
   private currentMapId: MapId = loadSelectedMap();
   private obstacleCooldowns = new Map<string, number>();
@@ -216,6 +341,15 @@ export class GameEngine {
   private destroyed = false;
 
   private mode: EngineMode = 'title';
+  private raceCameraController = new RaceCamera();
+  private driverDirector = new DriverDirector();
+  private voiceDirector = new VoiceDirector();
+  private activeVoiceCallout: HudSnapshot['voiceCallout'] = null;
+  private voiceCalloutTimer = 0;
+  private prevPlayerRank = 1;
+  private comfort: CameraComfort = { reducedMotion: false, stableHorizon: true, shake: true };
+  private motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private onMotionChange = () => { this.comfort.reducedMotion = this.motionQuery.matches; };
   private cameraStyle: CameraStyle = 'chase';
   private customization: KartCustomization;
   private playerId = 'local-player';
@@ -225,11 +359,17 @@ export class GameEngine {
 
   private racers: RacerEntity[] = [];
   private rigs = new Map<string, KartRig>();
+  readonly modelsReady = loadRacingModels();
   private showcaseRig: KartRig | null = null;
 
   private rockets: ActiveRocket[] = [];
   private oils: ActiveOil[] = [];
-  private shockwaves: ShockwaveRing[] = [];
+  private sawblades: ActiveSawblade[] = [];
+  private mortars: ActiveMortar[] = [];
+  private harpoons: ActiveHarpoon[] = [];
+  private shockwaves: ImpactSpray[] = [];
+  private sonicWaves: SonicWavePulse[] = [];
+  private electricArcs: ElectricArcPulse[] = [];
   private blastSprites: VfxSprite[] = [];
   private smokeSprites: VfxSprite[] = [];
   private blastCursor = 0;
@@ -251,6 +391,9 @@ export class GameEngine {
   private raceTime = 0;
   private countdownTimer = 0;
   private lastCountdownInt = 4;
+  private grid: GridIntro | null = null;
+  private gridIndex = -1;
+  private gridStartedAt = 0;
   private titleTime = 0;
   private hudEmitAccum = 0;
   private netEmitAccum = 0;
@@ -259,6 +402,7 @@ export class GameEngine {
   private bannerText: string | null = null;
   private bannerTone: 'info' | 'boost' | 'hit' | 'warn' = 'info';
   private bannerTimer = 0;
+  private combatFeed: CombatFeedItem[] = [];
   private pickupRevealWeapon: WeaponId | null = null;
   private pickupRevealTimer = 0;
 
@@ -266,10 +410,6 @@ export class GameEngine {
   private camPos = new THREE.Vector3(0, 152, 22);
   private camLook = new THREE.Vector3(0, 146, -18);
   private camUp = new THREE.Vector3(0, 1, 0);
-  private camYawLag = 0;
-  private camLatLag = 0;
-  private camBankAngle = 0;
-  private camBoomLag = 0;
   private camInitialized = false;
 
   // Replay recording & cinematic playback state
@@ -282,9 +422,19 @@ export class GameEngine {
   private replayLastSubCam: Exclude<ReplayCameraMode, 'cinematic'> = 'orbit';
   private replayFocusIndex = 0;
   private replayPrevEventCursor = 0;
+  private replayPrevVoiceCursor = 0;
   private replayTracksideS = 80;
   private replayTracksideSide = 1;
   private replayReturnMode: 'title' | 'gameover' = 'title';
+  private replayMissiles: ReplayMissileMeta[] = [];
+  private replayMissileEventId: string | null = null;
+  private replayMissileImpactHold: {
+    eventId: string;
+    s: number;
+    lat: number;
+    elapsed: number;
+    duration: number;
+  } | null = null;
   private driftSmokeAccum = 0;
 
   private resizeObserver: ResizeObserver;
@@ -302,6 +452,8 @@ export class GameEngine {
     initialMapId?: MapId,
   ) {
     this.container = container;
+    this.onMotionChange();
+    this.motionQuery.addEventListener('change', this.onMotionChange);
     this.customization = initialCustomization;
     this.callbacks = callbacks;
     if (initialMapId) {
@@ -346,11 +498,9 @@ export class GameEngine {
     const h = Math.max(1, container.clientHeight);
     this.camera = new THREE.PerspectiveCamera(62, w / h, 0.25, 14000);
 
-    // Studio RoomEnvironment reflection map on every device
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.68;
-    pmrem.dispose();
+    this.focusQuality = loadFocusQuality(this.isSoftwareGl ? 'low' : 'balanced');
+    this.focusUniforms = createFocusUniformState(this.focusQuality);
+    this.applyBiomeEnvironment(this.currentMapId);
 
     // Warm golden-hour key light + balanced alpine sky/ground HemisphereLight fill + subtle rim
     this.hemiLight = new THREE.HemisphereLight(0xaad2f5, 0x3b482e, 0.62);
@@ -359,16 +509,17 @@ export class GameEngine {
     this.dirLight = new THREE.DirectionalLight(0xffeed0, 1.95);
     this.dirLight.position.set(120, 210, -80);
     this.dirLight.castShadow = !this.isSoftwareGl;
-    this.dirLight.shadow.mapSize.set(1024, 1024);
-    const d = 46;
+    const shadowSize = this.isSoftwareGl ? 1024 : 2048;
+    this.dirLight.shadow.mapSize.set(shadowSize, shadowSize);
+    const d = 38;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
     this.dirLight.shadow.camera.near = 10;
-    this.dirLight.shadow.camera.far = 380;
-    this.dirLight.shadow.bias = -0.0005;
-    this.dirLight.shadow.normalBias = 0.025;
+    this.dirLight.shadow.camera.far = 360;
+    this.dirLight.shadow.bias = -0.0004;
+    this.dirLight.shadow.normalBias = 0.02;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
@@ -378,7 +529,7 @@ export class GameEngine {
 
     // Build textures & initial themed track world
     this.textures = createProceduralTextures(this.renderer);
-    this.world = buildWorldByMapId(this.currentMapId, this.textures);
+    this.world = buildWorldByMapId(this.currentMapId, this.textures, this.focusUniforms, this.focusQuality);
     this.scene.add(this.world.root);
     this.applyWorldLighting();
 
@@ -441,9 +592,9 @@ export class GameEngine {
         baseOpacity: 1,
       });
     }
-    for (let i = 0; i < 36; i++) {
+    for (let i = 0; i < 144; i++) {
       const mat = new THREE.SpriteMaterial({
-        map: this.textures.smokePuffMap,
+        map: this.textures.rocketSmokeMap,
         color: 0xdbe2ea,
         transparent: true,
         opacity: 0,
@@ -473,6 +624,24 @@ export class GameEngine {
     // Create showcase hero kart right at the starting arch
     this.rebuildShowcaseKart();
     this.updateShowcasePlacement();
+
+    // Loading must never stall the title screen or reset an ongoing race.
+    this.modelsReady.then(() => {
+      if (this.destroyed) return;
+      if (this.showcaseRig?.root.visible) {
+        this.rebuildShowcaseKart();
+        this.updateShowcasePlacement();
+      }
+      if (this.rigs.size) {
+        this.disposeRigs();
+        this.spawnRigsForRacers();
+        this.syncRacerTransforms(0);
+      }
+      const thumbs = this.captureKartThumbnails();
+      if (Object.keys(thumbs).length > 0) {
+        upgradeBannerAtlasWithThumbnails(this.textures.bannerAtlasMap, thumbs);
+      }
+    });
 
     // Context loss safety
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -531,7 +700,8 @@ export class GameEngine {
 
   private handleKeyDown(e: KeyboardEvent): void {
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.defaultPrevented || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.closest('[role=dialog], [contenteditable=true]')) return;
+    if (['Space', 'Enter'].includes(e.code) && (e.target as HTMLElement | null)?.closest('button, a, summary')) return;
 
     this.audio.unlock();
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
@@ -559,6 +729,8 @@ export class GameEngine {
       } else if (e.code === 'KeyC') {
         const idx = REPLAY_CAMERAS.findIndex((c) => c.id === this.replayCamera);
         this.setReplayCamera(REPLAY_CAMERAS[(idx + 1) % REPLAY_CAMERAS.length].id);
+      } else if (e.code === 'KeyN') {
+        this.focusReplayMissile();
       } else if (e.code.startsWith('Digit')) {
         const num = Number(e.code.replace('Digit', ''));
         if (num >= 1 && num <= REPLAY_CAMERAS.length) {
@@ -592,12 +764,15 @@ export class GameEngine {
       this.rebuildShowcaseKart();
       this.updateShowcasePlacement();
       this.audio.updateEngine(0, false, false);
+      this.audio.updateRivalEngine(0, false, false);
+      this.audio.setRaceBgmActive(false);
+      this.audio.stopVoices();
+      this.audio.stopAllMissileScreeches();
+      this.activeVoiceCallout = null;
+      this.voiceCalloutTimer = 0;
       this.camInitialized = false;
       this.camUp.set(0, 1, 0);
       this.camera.up.set(0, 1, 0);
-      this.camBankAngle = 0;
-      this.camYawLag = 0;
-      this.camLatLag = 0;
     }
     this.emitHud();
   }
@@ -607,6 +782,7 @@ export class GameEngine {
   }
 
   public startReplay(returnMode: 'title' | 'gameover' = 'title'): boolean {
+    this.audio.unlock();
     if (this.replayRecorder.hasFrames() && (this.mode === 'playing' || this.mode === 'paused' || this.mode === 'gameover')) {
       const saved = this.replayRecorder.finalize(this.raceTime);
       if (saved) {
@@ -625,6 +801,9 @@ export class GameEngine {
     this.hideShowcaseKart();
     this.resetWorldObjects();
     this.audio.updateEngine(0, false, false);
+    this.audio.updateRivalEngine(0, false, false);
+    this.activeVoiceCallout = null;
+    this.voiceCalloutTimer = 0;
 
     // Spawn the exact same karts, characters, paints, spoilers & wheels from the match
     this.racers = data.racersMeta.map((m) =>
@@ -646,9 +825,14 @@ export class GameEngine {
     this.replayLastSubCam = 'orbit';
     this.replayFocusIndex = Math.max(0, data.racersMeta.findIndex((m) => m.isPlayer));
     this.replayPrevEventCursor = 0;
+    this.replayPrevVoiceCursor = 0;
+    this.replayMissiles = extractReplayMissiles(data);
+    this.replayMissileEventId = null;
+    this.replayMissileImpactHold = null;
     this.replayTracksideS = (data.frames[0]?.racers[this.replayFocusIndex]?.s ?? START_S) + 65;
     this.replayTracksideSide = 1;
     this.camInitialized = false;
+    this.audio.setRaceBgmActive(true);
     this.mode = 'replay';
 
     this.applyReplayPose(0);
@@ -659,15 +843,33 @@ export class GameEngine {
 
   public stopReplay(): void {
     if (this.mode !== 'replay') return;
+    this.audio.updateEngine(0, false, false);
+    this.audio.updateRivalEngine(0, false, false);
+    this.audio.setRaceBgmActive(false);
+    this.audio.stopVoices();
+    this.audio.stopAllMissileScreeches();
+    this.activeVoiceCallout = null;
+    this.voiceCalloutTimer = 0;
+    this.replayMissiles = [];
+    this.replayMissileEventId = null;
+    this.replayMissileImpactHold = null;
     this.camInitialized = false;
     this.camUp.set(0, 1, 0);
     this.camera.up.set(0, 1, 0);
-    this.camBankAngle = 0;
     this.setMode(this.replayReturnMode === 'gameover' ? 'title' : this.replayReturnMode);
   }
 
   public setReplayPlaying(playing: boolean): void {
+    if (playing) this.audio.unlock();
     this.replayPlaying = playing;
+    if (this.mode === 'replay') {
+      this.audio.setRaceBgmActive(playing);
+      if (!playing) {
+        this.audio.updateEngine(0, false, false);
+        this.audio.updateRivalEngine(0, false, false);
+        this.audio.stopAllMissileScreeches();
+      }
+    }
     this.emitHud();
   }
 
@@ -677,6 +879,21 @@ export class GameEngine {
   }
 
   public setReplayCamera(cam: ReplayCameraMode): void {
+    this.replayMissileImpactHold = null;
+    if (cam === 'missile') {
+      if (this.rockets.length > 0) {
+        const active =
+          (this.replayMissileEventId
+            ? this.rockets.find((r) => r.eventId === this.replayMissileEventId)
+            : null) ?? this.rockets[0];
+        this.replayMissileEventId = active.eventId;
+      } else if (this.replayMissiles.length > 0) {
+        const next =
+          this.replayMissiles.find((m) => m.endT > this.replayTime) ?? this.replayMissiles[0];
+        this.focusReplayMissile(next.eventId);
+        return;
+      }
+    }
     this.replayCamera = cam;
     this.camInitialized = false;
     const focus = this.racers[this.replayFocusIndex] ?? this.racers[0];
@@ -685,6 +902,24 @@ export class GameEngine {
       this.replayTracksideSide = -this.replayTracksideSide;
     }
     this.emitHud();
+  }
+
+  /** Attaches replay camera directly to a fired match missile (seeking to its launch if needed). */
+  public focusReplayMissile(eventId?: string): void {
+    if (!this.lastReplay || this.replayMissiles.length === 0) return;
+    const chosen = eventId
+      ? this.replayMissiles.find((m) => m.eventId === eventId)
+      : (this.replayMissiles.find((m) => m.launchT > this.replayTime + 0.08) ??
+        this.replayMissiles[0]);
+    if (!chosen) return;
+
+    this.replayMissileEventId = chosen.eventId;
+    this.replayMissileImpactHold = null;
+    this.replayCamera = 'missile';
+    this.replayPlaying = true;
+    this.audio.unlock();
+    this.audio.setRaceBgmActive(true);
+    this.seekReplay(Math.max(0, chosen.launchT - 0.04));
   }
 
   public setReplayFocus(index: number): void {
@@ -704,9 +939,20 @@ export class GameEngine {
     this.replayTime = Math.max(0, Math.min(data.duration, targetSec));
     this.replayPrevEventCursor = data.events.findIndex((ev) => ev.t > this.replayTime);
     if (this.replayPrevEventCursor < 0) this.replayPrevEventCursor = data.events.length;
+    const voices = data.voices ?? [];
+    this.replayPrevVoiceCursor = voices.findIndex((v) => v.t > this.replayTime);
+    if (this.replayPrevVoiceCursor < 0) this.replayPrevVoiceCursor = voices.length;
+    this.activeVoiceCallout = null;
+    this.voiceCalloutTimer = 0;
+    this.replayMissileImpactHold = null;
+
+    this.clearTransientCombatActors();
+    this.reconstructReplayWorldState(data, this.replayTime);
+
     const focus = this.racers[this.replayFocusIndex] ?? this.racers[0];
     if (focus) {
       this.applyReplayPose(this.replayTime);
+      this.syncRacerTransforms(0);
       this.replayTracksideS = focus.s + 66;
     }
     this.camInitialized = false;
@@ -728,18 +974,643 @@ export class GameEngine {
       r.bodyRoll = f.bodyRoll;
       r.bodyPitch = f.bodyPitch;
       r.driftIntensity = f.driftIntensity;
+      r.crash = f.crash ?? null;
       r.spinTimer = f.spinTimer;
       r.flipTimer = f.flipTimer;
       r.flipDuration = f.flipDuration;
       r.boostTimer = f.boostTimer;
-      r.overdriveTimer = f.overdriveTimer;
+      r.ramPlowTimer = f.ramPlowTimer;
       r.shieldTimer = f.shieldTimer;
       r.phaseTimer = f.phaseTimer;
+      r.napalmTimer = f.napalmTimer;
       r.empFlashTimer = f.empFlashTimer;
+      r.gatlingTimer = f.gatlingTimer ?? 0;
+      r.harpoonTimer = f.harpoonTimer ?? 0;
       r.heldWeapon = f.heldWeapon;
+      r.weaponAnimTimer = f.weaponAnimTimer ?? 0;
+      r.weaponAnimKind = f.weaponAnimKind ?? null;
       r.distanceTraveled = f.distanceTraveled;
       r.rank = f.rank;
     });
+  }
+
+  private getReplaySpatialContext(sourceId?: string): {
+    sub: Exclude<ReplayCameraMode, 'cinematic'>;
+    focus: RacerEntity | undefined;
+    isFocused: boolean;
+    useDirect: boolean;
+    spatialOpts: { maxDistance: number; minGain: number };
+  } {
+    const sub =
+      this.replayCamera === 'cinematic'
+        ? resolveCinematicSubCamera(this.replayTime)
+        : this.replayCamera;
+    const focus = this.racers[this.replayFocusIndex] ?? this.racers[0];
+    const isFocused = Boolean(sourceId && focus?.id === sourceId);
+    const useDirect = isFocused && sub === 'chase';
+    const spatialOpts =
+      sub === 'chase' || sub === 'wheel'
+        ? { maxDistance: 110, minGain: isFocused ? 0.35 : 0 }
+        : { maxDistance: 170, minGain: isFocused ? 0.32 : 0.1 };
+    return { sub, focus, isFocused, useDirect, spatialOpts };
+  }
+
+  private reconstructReplayWorldState(data: ReplayData, targetSec: number): void {
+    this.resetWorldObjects();
+    const crateRespawns = computeReplayCrateRespawns(
+      data.events,
+      targetSec,
+      RACE_TUNING.pickupRespawn,
+    );
+    crateRespawns.forEach((respawnAt, crateIndex) => {
+      const crate = this.world.crates[crateIndex];
+      if (crate) {
+        crate.respawnAt = respawnAt;
+        crate.beacon.visible = false;
+      }
+    });
+
+    const active = computeActiveReplayEntities(data.events, targetSec);
+    for (const item of active) {
+      if (item.kind === 'rocket') {
+        const owner = this.racers.find((r) => r.id === item.ownerId);
+        const rHover = owner ? this.getKartHoverHeight(owner, targetSec) : this.isAirMap() ? 0.9 : 0;
+        const startY = 0.95 + rHover;
+        this.spawnRocket(
+          item.eventId,
+          item.ownerId,
+          item.s,
+          item.lat,
+          item.targetId,
+          item.cruiseAlt ?? 25.5,
+          item.cruiseSpeed ?? 154,
+          startY,
+        );
+        const rk = this.rockets[this.rockets.length - 1];
+        if (rk) {
+          rk.ttl = item.remainingTtl;
+          rk.age = item.elapsed;
+          rk.y = item.elapsed >= 0.72 ? rk.cruiseAlt : item.elapsed >= 0.18 ? startY + 0.95 + ((item.elapsed - 0.18) / 0.54) * (rk.cruiseAlt - (startY + 0.95)) : startY + item.elapsed * 5.2;
+        }
+      } else if (item.kind === 'sawblade') {
+        this.spawnSawblade(item.eventId, item.ownerId, item.s, item.lat, item.latVel);
+        const sb = this.sawblades[this.sawblades.length - 1];
+        if (sb) sb.ttl = item.remainingTtl;
+      } else if (item.kind === 'mortar') {
+        this.spawnMortar(item.eventId, item.ownerId, item.s, item.lat);
+        const mt = this.mortars[this.mortars.length - 1];
+        if (mt) mt.age = item.elapsed;
+      } else if (item.kind === 'harpoon' && item.targetId) {
+        this.spawnHarpoonTether(item.ownerId, item.targetId);
+        const hp = this.harpoons[this.harpoons.length - 1];
+        if (hp) hp.ttl = item.remainingTtl;
+      } else if (item.kind === 'oil') {
+        this.spawnOilSlick(item.eventId, item.ownerId, item.s, item.lat);
+        const ol = this.oils[this.oils.length - 1];
+        if (ol) { ol.ttl = item.remainingTtl; ol.age = item.elapsed; }
+      } else if (item.kind === 'ice') {
+        this.spawnIcePatch(item.eventId, item.ownerId, item.s, item.lat);
+        const ol = this.oils[this.oils.length - 1];
+        if (ol) { ol.ttl = item.remainingTtl; ol.age = item.elapsed; }
+      } else if (item.kind === 'mine') {
+        this.spawnPlasmaMine(item.eventId, item.ownerId, item.s, item.lat);
+        const ol = this.oils[this.oils.length - 1];
+        if (ol) { ol.ttl = item.remainingTtl; ol.age = item.elapsed; }
+      } else if (item.kind === 'caltrop') {
+        this.spawnSingleCaltropCluster(item.eventId, item.ownerId, item.s, item.lat);
+        const ol = this.oils[this.oils.length - 1];
+        if (ol) { ol.ttl = item.remainingTtl; ol.age = item.elapsed; }
+      } else if (item.kind === 'napalm') {
+        this.spawnNapalmPatch(item.eventId, item.ownerId, item.s, item.lat);
+        const ol = this.oils[this.oils.length - 1];
+        if (ol) { ol.ttl = item.remainingTtl; ol.age = item.elapsed; }
+      }
+    }
+  }
+
+  private playReplayEvent(ev: ReplayEvent): void {
+    const actorId = ev.victimId ?? ev.ownerId ?? ev.racerId;
+    const actor = actorId ? this.racers.find((r) => r.id === actorId) : undefined;
+    const hoverH = actor ? this.getKartHoverHeight(actor, this.replayTime) : (this.isAirMap() ? 0.9 : 0);
+    const { useDirect, spatialOpts } = this.getReplaySpatialContext(actorId);
+    const evPos = roadToWorld(ev.s, ev.lat, 0.75 + hoverH);
+    const audioPos = useDirect ? undefined : evPos;
+
+    switch (ev.kind) {
+      case 'pickup': {
+        if (ev.crateIndex !== undefined) {
+          const crate = this.world.crates[ev.crateIndex];
+          if (crate) {
+            crate.respawnAt = ev.t + RACE_TUNING.pickupRespawn;
+            crate.beacon.visible = false;
+          }
+        }
+        this.spawnBurst(evPos, ev.color, 14);
+        this.spawnBurst(evPos, 0xfef08a, 8);
+        if (ev.isPlayer || useDirect) {
+          this.audio.playPickup(audioPos, spatialOpts);
+        }
+        break;
+      }
+      case 'boost': {
+        if (ev.weaponId === 'turbo') {
+          this.audio.playWeaponFire('turbo', audioPos, spatialOpts);
+        } else {
+          this.audio.playBoost(audioPos, spatialOpts);
+        }
+        this.spawnBurst(evPos, ev.color, 18);
+        this.spawnShockwave(evPos, ev.color, 5.0, 0.42);
+        break;
+      }
+      case 'repair': {
+        this.audio.playWeaponFire('repair', audioPos, spatialOpts);
+        this.spawnBurst(evPos, 0x34d399, 20);
+        this.spawnShockwave(evPos, 0x34d399, 4.8, 0.48);
+        break;
+      }
+      case 'oil': {
+        this.audio.playWeaponFire('oil', audioPos, spatialOpts);
+        if (ev.eventId && ev.ownerId && !this.oils.some((o) => o.eventId === ev.eventId)) {
+          this.spawnOilSlick(ev.eventId, ev.ownerId, ev.s, ev.lat);
+        }
+        this.spawnBurst(roadToWorld(ev.s, ev.lat, 0.25), 0x8b5cf6, 14);
+        this.spawnShockwave(roadToWorld(ev.s, ev.lat, 0.2), 0xa855f7, 3.6, 0.36);
+        break;
+      }
+      case 'ice': {
+        this.audio.playWeaponFire('ice', audioPos, spatialOpts);
+        if (ev.eventId && ev.ownerId && !this.oils.some((o) => o.eventId === ev.eventId)) {
+          this.spawnIcePatch(ev.eventId, ev.ownerId, ev.s, ev.lat);
+        }
+        this.spawnBurst(roadToWorld(ev.s, ev.lat, 0.35), 0x67e8f9, 18);
+        this.spawnShockwave(roadToWorld(ev.s, ev.lat, 0.25), 0x67e8f9, 4.4, 0.42);
+        break;
+      }
+      case 'mine': {
+        this.audio.playWeaponFire('mine', audioPos, spatialOpts);
+        if (ev.eventId && ev.ownerId && !this.oils.some((o) => o.eventId === ev.eventId)) {
+          this.spawnPlasmaMine(ev.eventId, ev.ownerId, ev.s, ev.lat);
+        }
+        this.spawnBurst(roadToWorld(ev.s, ev.lat, 0.35), 0xfb7185, 16);
+        this.spawnShockwave(roadToWorld(ev.s, ev.lat, 0.25), 0xfb7185, 3.8, 0.4);
+        break;
+      }
+      case 'caltrop': {
+        if (ev.eventId && ev.ownerId && !this.oils.some((o) => o.eventId === ev.eventId)) {
+          this.spawnSingleCaltropCluster(ev.eventId, ev.ownerId, ev.s, ev.lat);
+        }
+        break;
+      }
+      case 'napalm': {
+        if (ev.eventId && ev.ownerId && !this.oils.some((o) => o.eventId === ev.eventId)) {
+          this.spawnNapalmPatch(ev.eventId, ev.ownerId, ev.s, ev.lat);
+        }
+        break;
+      }
+      case 'sonic': {
+        this.audio.playWeaponFire('sonic', audioPos, spatialOpts);
+        const spPos = roadToWorld(ev.s + 2.2, ev.lat, 0.85 + hoverH);
+        this.spawnBurst(spPos, 0xa3e635, 22);
+        this.spawnSonicWave(spPos, ev.s, 0xa3e635, 11.5, 0.58);
+        break;
+      }
+      case 'shock': {
+        this.audio.playWeaponFire('shock', audioPos, spatialOpts);
+        this.spawnBurst(evPos, 0x38bdf8, 22);
+        this.spawnBurst(evPos, 0xe0f2fe, 12);
+        this.spawnElectricArc(evPos, 0x38bdf8, 12, 0.52);
+        break;
+      }
+      case 'rocket': {
+        this.audio.playWeaponFire('rocket', audioPos, spatialOpts);
+        const launchPos = roadToWorld(ev.s - 1.4, ev.lat, 0.85 + hoverH);
+        this.spawnSmokePuff(launchPos, 1.65, 3, 0xe2e8f0);
+        this.spawnBlast(launchPos, 3.1, 0.34, 0xffb347);
+        this.spawnBurst(launchPos, 0xf97316, 16);
+        this.spawnBurst(launchPos, 0xfef08a, 10);
+        this.spawnShockwave(launchPos, 0xf97316, 4.4, 0.36);
+        if (ev.eventId && ev.ownerId && !this.rockets.some((rk) => rk.eventId === ev.eventId)) {
+          this.spawnRocket(
+            ev.eventId,
+            ev.ownerId,
+            ev.s,
+            ev.lat,
+            ev.targetId ?? null,
+            ev.cruiseAlt ?? 25.5,
+            ev.cruiseSpeed ?? 154,
+            0.95 + hoverH,
+          );
+        }
+        break;
+      }
+      case 'sawblade': {
+        if (ev.eventId && ev.ownerId && !this.sawblades.some((sb) => sb.eventId === ev.eventId)) {
+          this.spawnSawblade(ev.eventId, ev.ownerId, ev.s, ev.lat, ev.latVel ?? 12);
+        }
+        break;
+      }
+      case 'mortar': {
+        if (ev.eventId && ev.ownerId && !this.mortars.some((mt) => mt.eventId === ev.eventId)) {
+          this.spawnMortar(ev.eventId, ev.ownerId, ev.s, ev.lat);
+        }
+        break;
+      }
+      case 'ability': {
+        if (ev.abilityId) {
+          this.audio.playAbility(ev.abilityId, audioPos, spatialOpts);
+        }
+        const abPos = roadToWorld(ev.s - 1.2, ev.lat, 0.45 + hoverH);
+        this.spawnBurst(abPos, ev.color, 16);
+        this.spawnShockwave(abPos, ev.color, ev.abilityId === 'cryoNova' ? 14 : 5.8, 0.52);
+
+        if (ev.abilityId === 'sawblade' && ev.eventId && ev.ownerId) {
+          const sawId = ev.eventId.endsWith('-saw') ? ev.eventId : `${ev.eventId}-saw`;
+          if (!this.sawblades.some((sb) => sb.eventId === sawId)) {
+            this.spawnSawblade(sawId, ev.ownerId, ev.s + 2.8, ev.lat, ev.latVel ?? 14);
+          }
+        } else if (ev.abilityId === 'napalm') {
+          const abTail = roadToWorld(ev.s - 2.0, ev.lat, 0.55 + hoverH);
+          this.spawnBurst(abTail, 0xf97316, 20);
+          this.spawnBlast(abTail, 3.1, 0.42, 0xff9b38);
+          this.spawnSmokePuff(abTail, 1.5, 3, 0x64748b);
+        } else if (ev.abilityId === 'mortar' && ev.eventId && ev.ownerId) {
+          const mrtId = ev.eventId.endsWith('-mrt') ? ev.eventId : `${ev.eventId}-mrt`;
+          if (!this.mortars.some((mt) => mt.eventId === mrtId)) {
+            this.spawnMortar(mrtId, ev.ownerId, ev.s, ev.lat);
+          }
+        } else if (ev.abilityId === 'harpoon' && ev.ownerId && ev.targetId) {
+          this.spawnBurst(roadToWorld(ev.s, ev.lat, 0.9 + hoverH), 0xc084fc, 20);
+          this.spawnHarpoonTether(ev.ownerId, ev.targetId);
+        } else if (ev.abilityId === 'cryoNova' && ev.eventId && ev.ownerId) {
+          const iceId = `${ev.eventId}-ice`;
+          if (!this.oils.some((o) => o.eventId === iceId)) {
+            this.spawnIcePatch(iceId, ev.ownerId, ev.s - 3.6, ev.lat);
+          }
+        } else if (ev.abilityId === 'gatling') {
+          this.spawnBurst(roadToWorld(ev.s + 2.2, ev.lat, 0.75 + hoverH), 0xfbbf24, 16);
+        } else if (ev.abilityId === 'ramPlow') {
+          this.spawnBurst(roadToWorld(ev.s + 2.0, ev.lat, 0.5 + hoverH), 0x38bdf8, 18);
+        }
+        break;
+      }
+      case 'impact': {
+        if (ev.eventId) {
+          if (ev.impactKind === 'rocket' && !ev.intermediate) {
+            const rIdx = this.rockets.findIndex((rk) => rk.eventId === ev.eventId);
+            if (rIdx >= 0) {
+              this.audio.stopMissileScreech(this.rockets[rIdx].eventId);
+              this.scene.remove(this.rockets[rIdx].mesh);
+              disposeObject3D(this.rockets[rIdx].mesh);
+              this.rockets.splice(rIdx, 1);
+            }
+            if (
+              this.replayCamera === 'missile' &&
+              (this.replayMissileEventId === ev.eventId || !this.replayMissileEventId)
+            ) {
+              this.replayMissileImpactHold = {
+                eventId: ev.eventId,
+                s: ev.s,
+                lat: ev.lat,
+                elapsed: 0,
+                duration: 1.35,
+              };
+            }
+          } else if (ev.impactKind === 'sawblade') {
+            const sIdx = this.sawblades.findIndex((sb) => sb.eventId === ev.eventId);
+            if (sIdx >= 0) {
+              this.scene.remove(this.sawblades[sIdx].mesh);
+              disposeObject3D(this.sawblades[sIdx].mesh);
+              this.sawblades.splice(sIdx, 1);
+            }
+          } else if (
+            ev.impactKind === 'oil' ||
+            ev.impactKind === 'ice' ||
+            ev.impactKind === 'mine' ||
+            ev.impactKind === 'caltrop' ||
+            ev.impactKind === 'napalm'
+          ) {
+            const oIdx = this.oils.findIndex((ol) => ol.eventId === ev.eventId);
+            if (oIdx >= 0) {
+              this.scene.remove(this.oils[oIdx].mesh);
+              disposeObject3D(this.oils[oIdx].mesh);
+              this.oils.splice(oIdx, 1);
+            }
+          }
+        }
+
+        if (ev.blocked) break;
+
+        const kind = ev.impactKind ?? 'rocket';
+        const profile = CRASH_PROFILES[kind] ?? CRASH_PROFILES.shock;
+        const hitPos = roadToWorld(ev.s, ev.lat, 1.0 + hoverH);
+        this.spawnBurst(hitPos, profile.fxHex, ev.intermediate ? 16 : 22);
+        this.spawnBurst(hitPos, profile.fxSecondaryHex, 10);
+        if (kind === 'sonic') {
+          this.spawnSonicWave(hitPos, ev.s, 0xa3e635, 7.2, 0.48);
+        } else if (kind === 'shock' || kind === 'emp' || kind === 'laserGate' || kind === 'harpoon' || kind === 'skyMine') {
+          this.spawnElectricArc(hitPos, profile.fxHex, 6.2, 0.48);
+        } else {
+          this.spawnShockwave(
+            roadToWorld(ev.s, ev.lat, 0.45 + hoverH),
+            profile.fxHex,
+            kind === 'rocket' ? (ev.intermediate ? 6.0 : 11.5) : kind === 'mine' || kind === 'mortar' || kind === 'lavaGeyser' ? 7.5 : 5.4,
+            0.52,
+          );
+        }
+        if (kind === 'rocket') {
+          this.spawnBlast(hitPos, ev.intermediate ? 4.4 : 6.8, ev.intermediate ? 0.45 : 0.62, 0xff9f38);
+          if (!ev.intermediate) {
+            this.spawnBlast({ x: hitPos.x, y: hitPos.y + 0.55, z: hitPos.z }, 4.6, 0.44, 0xfef08a);
+            this.spawnShockwave(hitPos, 0xfef08a, 6.5, 0.4);
+          }
+          this.spawnSmokePuff(hitPos, ev.intermediate ? 1.7 : 2.4, ev.intermediate ? 2 : 5, 0x475569);
+        } else if (kind === 'mine' || kind === 'napalm' || kind === 'lavaGeyser') {
+          this.spawnBlast(hitPos, 5.2, 0.52, kind === 'mine' ? 0xff6b81 : 0xff7b1a);
+          this.spawnSmokePuff(hitPos, 2.0, 4, kind === 'lavaGeyser' ? 0x451205 : 0x334155);
+        } else if (kind === 'ice' || kind === 'cryoNova' || kind === 'blackIce' || kind === 'iceBoulder') {
+          this.spawnSmokePuff(hitPos, 1.65, 3, 0xe0f2fe);
+        } else if (kind === 'oil' || kind === 'caltrop') {
+          this.spawnSmokePuff(hitPos, 1.5, 2, 0x2e1065);
+        } else if (kind === 'volcanoRock' || kind === 'duneBoulder') {
+          this.spawnSmokePuff(hitPos, 1.5, 2, 0x44403c);
+        }
+        if (kind !== 'mortar') {
+          this.audio.playImpact(kind, audioPos, spatialOpts);
+        }
+        break;
+      }
+      case 'wall': {
+        this.audio.playWallBump(audioPos, spatialOpts);
+        this.spawnBurst(roadToWorld(ev.s, ev.lat, 0.5 + hoverH), 0xe2e8f0, 6);
+        break;
+      }
+      case 'respawn': {
+        this.audio.playRespawnShield(audioPos, spatialOpts);
+        this.spawnBurst(evPos, 0x38bdf8, 16);
+        this.spawnShockwave(evPos, 0x38bdf8, 5.0, 0.42);
+        break;
+      }
+      case 'finish': {
+        this.audio.playFinish();
+        break;
+      }
+      default: {
+        this.spawnBurst(evPos, ev.color, 18);
+        this.spawnShockwave(evPos, ev.color, 5.6, 0.5);
+        break;
+      }
+    }
+  }
+
+  private playReplayVoice(v: ReplayVoiceEvent): void {
+    const liveRacer = this.racers.find((r) => r.id === v.racerId);
+    const worldPos = roadToWorld(liveRacer?.s ?? v.s, liveRacer?.lat ?? v.lat, 1.15);
+    const { focus, useDirect, spatialOpts } = this.getReplaySpatialContext(v.racerId);
+
+    let direction: SpatialDirection | undefined;
+    if (!useDirect) {
+      this.camera.getWorldDirection(_vecA);
+      const cue = computeSpatialCue(
+        this.camera.position,
+        _vecA,
+        this.camera.up,
+        worldPos,
+        spatialOpts.maxDistance,
+      );
+      if (v.racerId !== focus?.id) {
+        direction = cue.direction;
+      }
+    }
+
+    const profile = VOICE_PROFILES[v.characterId] ?? VOICE_PROFILES.kira;
+    const accentColor = getCharacter(v.characterId).accentColor;
+    const callout: VoiceCallout = {
+      racerId: v.racerId,
+      racerName: v.racerName,
+      characterId: v.characterId,
+      accentColor,
+      isPlayer: v.isPlayer,
+      category: v.category,
+      text: v.text,
+      clip: v.clip,
+      profile,
+      clipKeys: v.clipKeys,
+      at: v.t,
+    };
+
+    this.activeVoiceCallout = {
+      racerId: callout.racerId,
+      racerName: callout.racerName,
+      text: callout.text,
+      color: callout.accentColor,
+      isPlayer: callout.isPlayer,
+      category: callout.category,
+      direction,
+    };
+    this.voiceCalloutTimer = 2.25;
+    this.audio.playVoiceCallout(callout, useDirect ? undefined : worldPos, spatialOpts);
+  }
+
+  private stepReplayProjectiles(simDt: number): void {
+    // Active Ricochet Sawblades
+    for (let i = this.sawblades.length - 1; i >= 0; i--) {
+      const sb = this.sawblades[i];
+      sb.ttl -= simDt;
+      sb.s += sb.speed * simDt;
+      sb.lat += sb.latVel * simDt;
+      if (Math.abs(sb.lat) >= WALL_HALF_WIDTH) {
+        sb.lat = Math.sign(sb.lat) * WALL_HALF_WIDTH;
+        sb.latVel *= -1;
+        this.spawnBurst(roadToWorld(sb.s, sb.lat, 0.5), 0xfacc15, 10);
+      }
+      const pos = roadToWorld(sb.s, sb.lat, 0.45);
+      sb.mesh.position.set(pos.x, pos.y, pos.z);
+      sb.mesh.rotation.y += simDt * 26;
+      if (Math.random() < 0.45) this.spawnBurst(pos, 0xfef08a, 1);
+
+      if (sb.ttl <= 0 || sb.s >= 4380) {
+        this.scene.remove(sb.mesh);
+        disposeObject3D(sb.mesh);
+        this.sawblades.splice(i, 1);
+      }
+    }
+
+    // Active Shockwave Mortars
+    for (let i = this.mortars.length - 1; i >= 0; i--) {
+      const mt = this.mortars[i];
+      const prevAge = mt.age;
+      mt.age += simDt;
+      const u = Math.min(1, mt.age / mt.flightDuration);
+      const currS = mt.startS + (mt.targetS - mt.startS) * u;
+      const currLat = mt.startLat + (mt.targetLat - mt.startLat) * u;
+      const arcY = 0.6 + Math.sin(u * Math.PI) * 7.5;
+      const shellPos = roadToWorld(currS, currLat, arcY);
+      mt.shellMesh.position.set(shellPos.x, shellPos.y, shellPos.z);
+      const tangent = sampleTrack(currS).tangent;
+      _vecA.set(tangent.x, tangent.y + Math.cos(u * Math.PI) * 7.5 * Math.PI / Math.max(1, mt.targetS - mt.startS), tangent.z);
+      mt.shellMesh.quaternion.setFromUnitVectors(_vecB.set(0, 1, 0), _vecA.normalize());
+      if (Math.floor(mt.age * 32) !== Math.floor(prevAge * 32)) {
+        this.spawnSmokePuff(shellPos, 0.36, 1, 0x74716c);
+      }
+      mt.reticleMesh.scale.setScalar(0.85 + Math.sin(mt.age * 16) * 0.14);
+      if (u >= 1) {
+        const blastPos = roadToWorld(mt.targetS, mt.targetLat, 0.65);
+        this.spawnBlast(blastPos, 6.4, 0.55, 0xffb350);
+        this.spawnSmokePuff(blastPos, 2.5, 5, 0x504942);
+        this.spawnShockwave(blastPos, 0x10b981, 10.5, 0.55);
+        this.spawnBurst(blastPos, 0xfef08a, 24);
+        const { useDirect, spatialOpts } = this.getReplaySpatialContext(mt.ownerId);
+        this.audio.playImpact('mortar', useDirect ? undefined : blastPos, spatialOpts);
+        this.scene.remove(mt.shellMesh);
+        this.scene.remove(mt.reticleMesh);
+        mt.shellMesh.geometry.dispose();
+        (mt.shellMesh.material as THREE.Material).dispose();
+        mt.reticleMesh.geometry.dispose();
+        (mt.reticleMesh.material as THREE.Material).dispose();
+        this.mortars.splice(i, 1);
+      }
+    }
+
+    // Active Winch Harpoon Cables
+    for (let i = this.harpoons.length - 1; i >= 0; i--) {
+      const hp = this.harpoons[i];
+      hp.ttl -= simDt;
+      const owner = this.racers.find((r) => r.id === hp.ownerId);
+      const target = this.racers.find((r) => r.id === hp.targetId);
+      if (hp.ttl <= 0 || !owner || !target) {
+        this.scene.remove(hp.mesh);
+        hp.mesh.geometry.dispose();
+        (hp.mesh.material as THREE.Material).dispose();
+        this.harpoons.splice(i, 1);
+      } else {
+        const p1 = this.racerWorldPos(owner, 0, 0, 0.65, this.replayTime);
+        const p2 = this.racerWorldPos(target, 0, 0, 0.65, this.replayTime);
+        _vecA.set(p1.x, p1.y, p1.z);
+        _vecB.set(p2.x, p2.y, p2.z);
+        const dist = Math.max(0.2, _vecA.distanceTo(_vecB));
+        hp.mesh.position.copy(_vecA).lerp(_vecB, 0.5);
+        hp.mesh.scale.set(1, 1, dist);
+        hp.mesh.lookAt(_vecB);
+      }
+    }
+
+    // Active Supersonic Top-Attack Homing Rockets
+    for (let i = this.rockets.length - 1; i >= 0; i--) {
+      const rk = this.rockets[i];
+      const prevS = rk.s;
+      const prevPos = { x: rk.mesh.position.x, y: rk.mesh.position.y, z: rk.mesh.position.z };
+      rk.ttl -= simDt;
+
+      let target = rk.targetId
+        ? this.racers.find((r) => r.id === rk.targetId && !r.finished && r.phaseTimer <= 0)
+        : null;
+      if (!target || target.s < prevS - 2) {
+        const [t1] = pickRocketTargets(prevS, rk.ownerId, this.racers);
+        target = t1;
+        rk.targetId = target?.id ?? null;
+      }
+
+      const hoverTargetY = 0.95 + (target ? this.getKartHoverHeight(target, this.replayTime) : this.isAirMap() ? 0.9 : 0);
+      const step = stepLoftedRocketFlight({
+        age: rk.age,
+        s: rk.s,
+        lat: rk.lat,
+        y: rk.y,
+        startY: rk.startY,
+        targetY: hoverTargetY,
+        cruiseAlt: rk.cruiseAlt,
+        cruiseSpeed: rk.speed,
+        targetS: target && target.s > prevS - 2 ? target.s : null,
+        targetLat: target && target.s > prevS - 2 ? target.lat : null,
+        dt: simDt,
+        wallHalfWidth: WALL_HALF_WIDTH,
+      });
+      rk.age = step.age;
+      rk.s = step.s;
+      rk.lat = step.lat;
+      rk.y = step.y;
+      rk.pitchAngle = step.pitchAngle;
+      if (target && rk.y <= hoverTargetY + 1.8 && rk.s > target.s) {
+        rk.s = target.s;
+      }
+
+      const pos = roadToWorld(rk.s, rk.lat, rk.y);
+      rk.mesh.position.set(pos.x, pos.y, pos.z);
+      this.orientRocketAlongFlight(rk, prevPos, pos, simDt);
+
+      this.stepRocketVisualTrail(rk, prevS, simDt);
+
+      if (rk.ttl <= 0 || rk.s >= 4380) {
+        this.audio.stopMissileScreech(rk.eventId);
+        this.scene.remove(rk.mesh);
+        disposeObject3D(rk.mesh);
+        this.rockets.splice(i, 1);
+      }
+    }
+
+    // Active Road Traps
+    for (let i = this.oils.length - 1; i >= 0; i--) {
+      const ol = this.oils[i];
+      ol.ttl -= simDt;
+      ol.age += simDt;
+      if (ol.kind === 'mine') {
+        if (ol.pulseCore) {
+          const pulse = 0.8 + Math.sin(ol.age * 9.5) * 0.5;
+          (ol.pulseCore.material as THREE.MeshStandardMaterial).emissiveIntensity = 1.0 + pulse * 1.1;
+          ol.pulseCore.scale.setScalar(0.94 + pulse * 0.08);
+        }
+        if (ol.pulseRing) {
+          ol.pulseRing.rotation.z += simDt * 1.6;
+          const sc = 0.92 + ((ol.age * 0.9) % 1) * 0.42;
+          ol.pulseRing.scale.setScalar(sc);
+          (ol.pulseRing.material as THREE.MeshBasicMaterial).opacity =
+            0.78 * (1 - ((ol.age * 0.9) % 1));
+        }
+      }
+      if (ol.ttl <= 0) {
+        this.scene.remove(ol.mesh);
+        disposeObject3D(ol.mesh);
+        this.oils.splice(i, 1);
+      }
+    }
+  }
+
+  private updateReplayAudio(active: boolean): void {
+    const focus = this.racers[this.replayFocusIndex] ?? this.racers[0];
+    if (!active || !focus) {
+      this.audio.updateEngine(0, false, false);
+      this.audio.updateRivalEngine(0, false, false);
+      return;
+    }
+
+    this.audio.updateEngine(
+      Math.min(1.15, focus.speed / 58),
+      focus.boostTimer > 0 || focus.napalmTimer > 0 || focus.ramPlowTimer > 0,
+      true,
+      false,
+    );
+
+    let nearestRival: RacerEntity | null = null;
+    let nearestDist = 42;
+    for (const other of this.racers) {
+      if (other.id === focus.id) continue;
+      const dist = Math.hypot(other.s - focus.s, other.lat - focus.lat);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestRival = other;
+      }
+    }
+    if (nearestRival) {
+      const rivalPos = roadToWorld(nearestRival.s, nearestRival.lat, 0.5);
+      this.audio.updateRivalEngine(
+        Math.min(1.15, nearestRival.speed / 58),
+        nearestRival.boostTimer > 0 || nearestRival.napalmTimer > 0 || nearestRival.ramPlowTimer > 0,
+        true,
+        rivalPos,
+      );
+    } else {
+      this.audio.updateRivalEngine(0, false, false);
+    }
   }
 
   public toggleMute(): boolean {
@@ -749,10 +1620,91 @@ export class GameEngine {
     return m;
   }
 
+  /** Cosmetic preferences never alter simulation state. */
+  public setComfort(setting: 'shake' | 'stableHorizon', value: boolean): void {
+    this.comfort[setting] = value;
+    this.emitHud();
+  }
+
+  public setFocusQuality(tier: FocusQualityTier): void {
+    this.focusQuality = tier;
+    saveFocusQuality(tier);
+    if (this.world.sceneryLods) {
+      updateFocusSceneryLodTier(this.world.sceneryLods, tier);
+    }
+    this.emitHud();
+  }
+
+  public setVoicesEnabled(enabled: boolean): void {
+    this.audio.setVoicesEnabled(enabled);
+    if (!enabled) {
+      this.activeVoiceCallout = null;
+      this.voiceCalloutTimer = 0;
+    }
+    this.emitHud();
+  }
+
+  public setBgmEnabled(enabled: boolean): void {
+    this.audio.setBgmEnabled(enabled);
+    this.emitHud();
+  }
+
+  private triggerVoice(racer: RacerEntity | undefined, category: SpeechCategory): void {
+    if (!racer || (this.mode !== 'playing' && category !== 'finish')) return;
+    const worldPos = racer.isPlayer ? undefined : roadToWorld(racer.s, racer.lat, 1.15);
+    let direction: SpatialDirection | undefined;
+    if (worldPos) {
+      this.camera.getWorldDirection(_vecA);
+      const cue = computeSpatialCue(this.camera.position, _vecA, this.camera.up, worldPos, 90);
+      if (!cue.audible && category !== 'finish') return;
+      direction = cue.direction;
+    }
+    const callout = this.voiceDirector.trigger({
+      racerId: racer.id,
+      racerName: racer.name,
+      characterId: racer.customization.characterId,
+      isPlayer: racer.isPlayer,
+      category,
+      time: this.raceTime,
+    });
+    if (!callout) return;
+    this.activeVoiceCallout = {
+      racerId: callout.racerId,
+      racerName: callout.racerName,
+      text: callout.text,
+      color: callout.accentColor,
+      isPlayer: callout.isPlayer,
+      category: callout.category,
+      direction,
+    };
+    this.voiceCalloutTimer = 2.25;
+    this.audio.playVoiceCallout(callout, worldPos);
+    this.replayRecorder.recordVoice({
+      t: this.raceTime,
+      racerId: callout.racerId,
+      racerName: callout.racerName,
+      characterId: callout.characterId,
+      isPlayer: callout.isPlayer,
+      category: callout.category,
+      text: callout.text,
+      clip: callout.clip,
+      clipKeys: callout.clipKeys,
+      s: racer.s,
+      lat: racer.lat,
+    });
+  }
+
+  public applyRemoteGesture(event: GestureEvent): void {
+    if (this.mode !== 'playing' || !this.racers.some(r => r.id === event.racerId) ||
+        Math.abs(event.t - this.raceTime) > 3) return;
+    if (this.driverDirector.accept(event)) this.replayRecorder.recordGesture(event);
+  }
+
   public cycleCamera(): void {
     const order: CameraStyle[] = ['chase', 'far', 'hood'];
     const idx = order.indexOf(this.cameraStyle);
     this.cameraStyle = order[(idx + 1) % order.length];
+    this.camInitialized = false;
     this.emitHud();
   }
 
@@ -761,6 +1713,10 @@ export class GameEngine {
       this.mode = 'paused';
       this.keys.clear();
       this.audio.updateEngine(0, false, false);
+      this.audio.updateRivalEngine(0, false, false);
+      this.audio.setRaceBgmActive(false);
+      this.audio.stopVoices();
+      this.audio.stopAllMissileScreeches();
       this.emitHud();
     }
   }
@@ -770,6 +1726,7 @@ export class GameEngine {
       this.mode = 'playing';
       this.keys.clear();
       this.lastTimestamp = performance.now();
+      this.audio.setRaceBgmActive(true);
       this.emitHud();
     }
   }
@@ -789,8 +1746,9 @@ export class GameEngine {
     this.currentMapId = mapId;
     this.scene.remove(this.world.root);
     this.world.dispose();
-    this.world = buildWorldByMapId(mapId, this.textures);
+    this.world = buildWorldByMapId(mapId, this.textures, this.focusUniforms, this.focusQuality);
     this.scene.add(this.world.root);
+    this.applyBiomeEnvironment(mapId);
     this.applyWorldLighting();
     this.obstacleCooldowns.clear();
     if (this.mode === 'title' || this.mode === 'garage' || this.mode === 'lobby') {
@@ -798,6 +1756,15 @@ export class GameEngine {
       this.updateShowcasePlacement();
     }
     this.emitHud();
+  }
+
+  private applyBiomeEnvironment(mapId: MapId): void {
+    let envTex = this.pmremCache.get(mapId);
+    if (!envTex) {
+      envTex = generateBiomeEnvironmentTexture(this.renderer, mapId);
+      this.pmremCache.set(mapId, envTex);
+    }
+    this.scene.environment = envTex;
   }
 
   private applyWorldLighting(): void {
@@ -867,23 +1834,22 @@ export class GameEngine {
 
     this.spawnRigsForRacers();
     this.raceTime = 0;
+    this.prevPlayerRank = 1;
+    this.voiceDirector.reset();
+    this.activeVoiceCallout = null;
+    this.voiceCalloutTimer = 0;
     this.remoteStateMap.clear();
     this.keys.clear();
     this.camInitialized = false;
-    this.camYawLag = 0;
-    this.camLatLag = 0;
-    this.camBankAngle = 0;
-    this.camBoomLag = 0;
     this.replayRecorder.start(this.racers, this.currentMapId);
 
     if (skipCountdown) {
       this.mode = 'playing';
       this.countdownTimer = 0;
+      this.audio.setRaceBgmActive(true);
       this.showBanner('GO!', 'boost', 1.1);
     } else {
-      this.mode = 'countdown';
-      this.countdownTimer = 3.0;
-      this.lastCountdownInt = 4;
+      this.beginGrid();
     }
     this.syncRacerTransforms(0.016);
     this.emitHud();
@@ -915,39 +1881,65 @@ export class GameEngine {
 
     this.spawnRigsForRacers();
     this.raceTime = 0;
+    this.prevPlayerRank = 1;
+    this.voiceDirector.reset();
+    this.activeVoiceCallout = null;
+    this.voiceCalloutTimer = 0;
     this.keys.clear();
     this.camInitialized = false;
-    this.camYawLag = 0;
-    this.camLatLag = 0;
-    this.camBankAngle = 0;
-    this.camBoomLag = 0;
     this.replayRecorder.start(this.racers, this.currentMapId);
+    this.beginGrid();
+    this.syncRacerTransforms(0);
+    this.emitHud();
+  }
+
+  private beginGrid(): void {
+    this.mode = 'intro';
+    this.gridStartedAt = performance.now();
+    this.gridIndex = 0;
+    this.countdownTimer = 0;
+    this.lastCountdownInt = LIGHTS_SECONDS + 1;
+    this.audio.setRaceBgmActive(true);
+  }
+
+  private endGrid(): void {
+    this.grid?.dispose();
+    this.grid = null;
+    this.gridIndex = -1;
+    this.camInitialized = false;
+  }
+
+  private startLights(seconds: number): void {
+    if (this.mode === 'intro') this.endGrid();
     this.mode = 'countdown';
-    this.countdownTimer = 3.0;
-    this.lastCountdownInt = 4;
-    this.syncRacerTransforms(0.016);
+    this.countdownTimer = seconds;
+    if (seconds !== this.lastCountdownInt && seconds > 0) {
+      this.lastCountdownInt = seconds;
+      this.audio.playCountdown(false);
+    }
     this.emitHud();
   }
 
   public setMultiplayerCountdown(seconds: number): void {
-    if (this.mode === 'countdown') {
-      this.countdownTimer = seconds;
-      if (seconds !== this.lastCountdownInt && seconds > 0) {
-        this.lastCountdownInt = seconds;
-        this.audio.playCountdown(false);
-      }
-      this.emitHud();
+    if (!this.isMultiplayer || (this.mode !== 'intro' && this.mode !== 'countdown')) return;
+    if (seconds > LIGHTS_SECONDS) {
+      // Correct slow-loading clients without relying on synchronized device clocks.
+      const elapsed = gridDuration(this.racers.length) + LIGHTS_SECONDS - seconds;
+      if (elapsed > 0) this.gridStartedAt = Math.min(this.gridStartedAt, performance.now() - elapsed * 1000);
+      return;
     }
+    this.startLights(seconds);
   }
 
   public triggerMultiplayerGo(): void {
-    if (this.mode === 'countdown') {
-      this.countdownTimer = 0;
-      this.mode = 'playing';
-      this.audio.playCountdown(true);
-      this.showBanner('GO!', 'boost', 1.2);
-      this.emitHud();
-    }
+    if (!this.isMultiplayer || (this.mode !== 'intro' && this.mode !== 'countdown')) return;
+    if (this.mode === 'intro') this.endGrid();
+    this.countdownTimer = 0;
+    this.mode = 'playing';
+    this.audio.playCountdown(true);
+    this.audio.setRaceBgmActive(true);
+    this.showBanner('GO!', 'boost', 1.2);
+    this.emitHud();
   }
 
   public applyRemoteState(state: RacerSyncState): void {
@@ -961,32 +1953,106 @@ export class GameEngine {
 
   public applyRemoteHazardEvent(event: WorldHazardEvent): void {
     if (event.ownerId === this.playerId) return;
+    const owner = this.racers.find((r) => r.id === event.ownerId);
+    const hoverH = owner ? this.getKartHoverHeight(owner, this.raceTime) : this.isAirMap() ? 0.9 : 0;
+    const evPos = roadToWorld(event.s, event.lat, 0.75 + hoverH);
     if (event.kind === 'oil') {
       this.spawnOilSlick(event.eventId, event.ownerId, event.s, event.lat);
+      this.audio.playWeaponFire('oil', evPos);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'oil', weaponId: 'oil', eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: 0x8b5cf6 });
     } else if (event.kind === 'ice') {
       this.spawnIcePatch(event.eventId, event.ownerId, event.s, event.lat);
+      this.audio.playWeaponFire('ice', evPos);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ice', weaponId: 'ice', eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: 0x67e8f9 });
     } else if (event.kind === 'mine') {
       this.spawnPlasmaMine(event.eventId, event.ownerId, event.s, event.lat);
+      this.audio.playWeaponFire('mine', evPos);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'mine', weaponId: 'mine', eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: 0xfb7185 });
     } else if (event.kind === 'rocket') {
-      this.spawnRocket(event.eventId, event.ownerId, event.s, event.lat, event.targetId ?? null);
+      this.spawnRocket(
+        event.eventId,
+        event.ownerId,
+        event.s,
+        event.lat,
+        event.targetId ?? null,
+        event.cruiseAlt ?? 25.5,
+        event.cruiseSpeed ?? 154,
+        0.95 + hoverH,
+      );
+      this.audio.playWeaponFire('rocket', evPos);
+      this.replayRecorder.recordEvent({
+        t: this.raceTime,
+        kind: 'rocket',
+        weaponId: 'rocket',
+        eventId: event.eventId,
+        ownerId: event.ownerId,
+        targetId: event.targetId ?? null,
+        s: event.s,
+        lat: event.lat,
+        color: 0xf97316,
+        cruiseAlt: event.cruiseAlt,
+        cruiseSpeed: event.cruiseSpeed,
+      });
+      const target = event.targetId ? this.racers.find((r) => r.id === event.targetId) : null;
+      this.recordCombatBroadcast({
+        id: event.eventId,
+        attacker: owner,
+        victim: target,
+        source: 'rocket',
+        verb: target ? 'LOCKED' : 'FIRED',
+        tone: 'fired',
+      });
     } else if (event.kind === 'shock' || event.kind === 'sonic') {
-      const owner = this.racers.find((r) => r.id === event.ownerId);
       if (owner) {
-        owner.empFlashTimer = 0.72;
-        this.spawnBurst(roadToWorld(owner.s, owner.lat, 1.0), event.kind === 'sonic' ? 0xa3e635 : 0x38bdf8, 16);
+        if (event.kind === 'shock') {
+          owner.empFlashTimer = 0.72;
+        }
+        this.audio.playWeaponFire(event.kind, evPos);
+        this.spawnBurst(this.racerWorldPos(owner, 0, 0, 1.0), event.kind === 'sonic' ? 0xa3e635 : 0x38bdf8, 16);
+        if (event.kind === 'sonic') {
+          this.spawnSonicWave(this.racerWorldPos(owner, 2.0, 0, 0.85), owner.s, 0xa3e635, 11.5, 0.58);
+        } else {
+          this.spawnElectricArc(this.racerWorldPos(owner, 0, 0, 0.75), 0x38bdf8, 12, 0.52);
+        }
+        this.replayRecorder.recordEvent({ t: this.raceTime, kind: event.kind, weaponId: event.kind, eventId: event.eventId, ownerId: event.ownerId, s: owner.s, lat: owner.lat, color: event.kind === 'sonic' ? 0xa3e635 : 0x38bdf8 });
+        this.recordCombatBroadcast({
+          id: event.eventId,
+          attacker: owner,
+          source: event.kind,
+          verb: 'FIRED',
+          tone: 'fired',
+        });
       }
+    } else if (event.kind === 'sawblade') {
+      this.spawnSawblade(event.eventId, event.ownerId, event.s, event.lat, 12);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'sawblade', eventId: event.eventId, ownerId: event.ownerId, latVel: 12, s: event.s, lat: event.lat, color: 0xfacc15 });
+    } else if (event.kind === 'caltrop') {
+      this.spawnCaltropFan(event.eventId, event.ownerId, event.s, event.lat, true);
+    } else if (event.kind === 'napalm') {
+      this.spawnNapalmPatch(event.eventId, event.ownerId, event.s, event.lat);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'napalm', eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: 0xf97316 });
+    } else if (event.kind === 'mortar') {
+      this.spawnMortar(event.eventId, event.ownerId, event.s, event.lat);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'mortar', eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: 0x10b981 });
     } else if (event.kind === 'ability') {
       const owner = this.racers.find((r) => r.id === event.ownerId);
       if (owner && event.abilityId) {
         const def = getCharacter(owner.customization.characterId);
-        if (event.abilityId === 'overdrive') owner.overdriveTimer = def.abilityDuration;
-        if (event.abilityId === 'aegis') owner.shieldTimer = def.abilityDuration;
-        if (event.abilityId === 'emp') owner.empFlashTimer = def.abilityDuration;
-        if (event.abilityId === 'phase') owner.phaseTimer = def.abilityDuration;
-        if (event.abilityId === 'magnet') owner.magnetTimer = def.abilityDuration;
-        if (event.abilityId === 'afterburn') owner.afterburnTimer = def.abilityDuration;
-        if (event.abilityId === 'stabilize') owner.stabilizeTimer = def.abilityDuration;
-        if (event.abilityId === 'mirage') owner.mirageTimer = def.abilityDuration;
+        if (event.abilityId === 'gatling') owner.gatlingTimer = def.abilityDuration;
+        if (event.abilityId === 'ramPlow') owner.ramPlowTimer = def.abilityDuration;
+        if (event.abilityId === 'cloakSpike') owner.phaseTimer = def.abilityDuration;
+        if (event.abilityId === 'harpoon') owner.harpoonTimer = def.abilityDuration;
+        if (event.abilityId === 'napalm') owner.napalmTimer = def.abilityDuration;
+        this.audio.playAbility(event.abilityId, evPos);
+        const abHex = new THREE.Color(def.accentColor).getHex();
+        this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: event.abilityId, eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: abHex });
+        this.recordCombatBroadcast({
+          id: event.eventId,
+          attacker: owner,
+          source: event.abilityId,
+          verb: 'USED',
+          tone: 'fired',
+        });
       }
     }
   }
@@ -997,58 +2063,82 @@ export class GameEngine {
       crate.respawnAt = this.raceTime + Math.max(2, (respawnAtMs - Date.now()) / 1000);
       crate.group.visible = false;
       crate.beacon.visible = false;
+      const def = WEAPON_CRATES.find((c) => c.index === crateIndex);
+      if (def) {
+        this.replayRecorder.recordEvent({
+          t: this.raceTime,
+          kind: 'pickup',
+          crateIndex,
+          isPlayer: false,
+          s: def.s,
+          lat: def.lat,
+          color: 0xfef08a,
+        });
+      }
     }
   }
 
-  public applyRemoteHit(targetId: string, kind: 'rocket' | 'oil' | 'shock' | 'emp' | 'ice' | 'mine' | 'sonic'): void {
+  public applyRemoteHit(targetId: string, kind: CombatHitKind, ownerId?: string): void {
     const target = this.racers.find((r) => r.id === targetId);
     if (!target) return;
+    const owner = ownerId ? this.racers.find((r) => r.id === ownerId) : null;
+    const dur = kind === 'ramPlow' ? 0.95 : kind === 'mortar' || kind === 'mine' ? 0.85 : kind === 'ice' || kind === 'cryoNova' ? 0.72 : 0.68;
     const outcome =
       kind === 'rocket'
         ? applyRocketFlip(target, true)
-        : applyHitToRacer(target, kind === 'mine' ? 0.85 : kind === 'ice' ? 0.72 : 0.65);
+        : applyHitToRacer(target, dur, kind);
+    this.recordCombatBroadcast({
+      attacker: owner,
+      victim: target,
+      source: kind,
+      verb: formatImpactVerb(kind, outcome),
+      tone: outcome === 'hit' ? 'hit' : 'blocked',
+    });
+    const profile = CRASH_PROFILES[kind] ?? CRASH_PROFILES.shock;
+    this.replayRecorder.recordEvent({
+      t: this.raceTime,
+      kind: 'impact',
+      impactKind: kind,
+      ownerId: owner?.id,
+      victimId: target.id,
+      s: target.s,
+      lat: target.lat,
+      color: profile.fxHex,
+      blocked: outcome !== 'hit',
+    });
     if (outcome === 'hit') {
-      const hex =
-        kind === 'emp'
-          ? 0xfacc15
-          : kind === 'ice'
-            ? 0x67e8f9
-            : kind === 'sonic'
-              ? 0xa3e635
-              : kind === 'mine'
-                ? 0xfb7185
-                : 0xef4444;
-      this.spawnBurst(roadToWorld(target.s, target.lat, 1.0), hex, 22);
-      this.spawnShockwave(roadToWorld(target.s, target.lat, 0.45), hex, kind === 'rocket' || kind === 'mine' ? 7.5 : 5.5, 0.48);
-      if (kind === 'rocket' || kind === 'mine') {
-        const hitPos = roadToWorld(target.s, target.lat, 1.1);
-        this.spawnBlast(hitPos, kind === 'rocket' ? 5.8 : 4.8, 0.56, kind === 'mine' ? 0xff7b9c : 0xffb347);
-        this.spawnSmokePuff(hitPos, 2.2, 4, 0x475569);
+      const hitPos = this.racerWorldPos(target, 0, 0, 1.0);
+      this.spawnBurst(hitPos, profile.fxHex, 22);
+      this.spawnBurst(hitPos, profile.fxSecondaryHex, 10);
+      if (kind === 'sonic') {
+        this.spawnSonicWave(hitPos, target.s, 0xa3e635, 7.2, 0.48);
+      } else if (kind === 'shock' || kind === 'emp' || kind === 'harpoon') {
+        target.empFlashTimer = 0.65;
+        this.spawnElectricArc(hitPos, profile.fxHex, 6.2, 0.48);
+      } else {
+        this.spawnShockwave(this.racerWorldPos(target, 0, 0, 0.45), profile.fxHex, kind === 'rocket' || kind === 'mine' || kind === 'mortar' ? 7.5 : 5.5, 0.48);
       }
+      if (kind === 'rocket' || kind === 'mine' || kind === 'mortar' || kind === 'napalm') {
+        this.spawnBlast(hitPos, kind === 'rocket' ? 5.8 : 4.8, 0.56, kind === 'napalm' ? 0xff7b1a : kind === 'mine' ? 0xff7b9c : 0xffb347);
+        this.spawnSmokePuff(hitPos, 2.2, 4, 0x475569);
+      } else if (kind === 'ice' || kind === 'cryoNova') {
+        this.spawnSmokePuff(hitPos, 1.7, 3, 0xe0f2fe);
+      } else if (kind === 'oil' || kind === 'caltrop') {
+        this.spawnSmokePuff(hitPos, 1.6, 2, 0x2e1065);
+      }
+      this.audio.playImpact(kind, target.isPlayer ? undefined : hitPos);
       if (target.isPlayer) {
         this.trauma = Math.min(1, this.trauma + 0.58);
         this.hitstopTimer = 0.04;
-        this.audio.playImpact(kind);
-        const label =
-          kind === 'rocket'
-            ? 'HIT BY ROCKET!'
-            : kind === 'oil'
-              ? 'OIL SPIN!'
-              : kind === 'ice'
-                ? 'FROZEN!'
-                : kind === 'mine'
-                  ? 'MINE BLAST!'
-                  : kind === 'sonic'
-                    ? 'SONIC HIT!'
-                    : 'SHOCKED!';
-        this.showBanner(label, 'hit', 1.2);
+        this.showBanner(profile.bannerText, profile.bannerTone, 1.2);
       }
+      this.triggerVoice(target, 'hit');
     }
   }
 
   public triggerPlayerWeapon(): void {
     const player = this.racers.find((r) => r.isPlayer);
-    if (!player || !player.heldWeapon || player.finished || this.mode !== 'playing') return;
+    if (!player || !player.heldWeapon || player.crash || player.finished || this.mode !== 'playing') return;
     const weapon = player.heldWeapon;
     player.heldWeapon = null;
     this.fireWeapon(player, weapon);
@@ -1058,62 +2148,126 @@ export class GameEngine {
   public triggerPlayerAbility(): void {
     const player = this.racers.find((r) => r.isPlayer);
     if (!player || player.finished || this.mode !== 'playing') return;
-    const fired = activateCharacterAbility(player);
-    if (!fired) return;
-    const def = getCharacter(player.customization.characterId);
-    this.audio.playAbility(fired);
-    this.trauma = Math.min(1, this.trauma + 0.32);
-    this.showBanner(`${def.abilityName.toUpperCase()}!`, 'boost', 1.4);
-    const abHex = new THREE.Color(def.accentColor).getHex();
-    const abPos = roadToWorld(player.s - 1.2, player.lat, 0.45);
-    this.spawnBurst(abPos, abHex, 16);
-    this.spawnShockwave(abPos, abHex, fired === 'emp' ? 11 : 5.8, 0.52);
-    this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', s: player.s, lat: player.lat, color: abHex });
+    this.useRaceAbility(player);
+  }
 
-    const eventId = `ab-${player.id}-${Math.floor(this.raceTime * 1000)}`;
-    if (fired === 'emp') {
-      this.triggerAreaPulse(player, 11, 'emp', eventId, 0.55);
-    } else if (fired === 'mirage') {
-      this.spawnIcePatch(eventId, player.id, player.s - 3.8, player.lat);
-      this.spawnShockwave(roadToWorld(player.s - 3.8, player.lat, 0.35), 0x67e8f9, 5.2, 0.44);
-      if (this.isMultiplayer) {
-        this.callbacks.onEmitEvent?.({ eventId, kind: 'ice', ownerId: player.id, s: player.s - 3.8, lat: player.lat });
+  private useRaceAbility(racer: RacerEntity): void {
+    const fired = activateCharacterAbility(racer);
+    if (!fired) return;
+    const def = getCharacter(racer.customization.characterId);
+    const abPos = this.racerWorldPos(racer, -1.2, 0, 0.45);
+    this.audio.playAbility(fired, racer.isPlayer ? undefined : abPos);
+    if (racer.isPlayer) {
+      this.trauma = Math.min(1, this.trauma + 0.32);
+      this.showBanner(`${def.abilityName.toUpperCase()}!`, 'boost', 1.4);
+    }
+    this.triggerVoice(racer, 'ability');
+    const abHex = new THREE.Color(def.accentColor).getHex();
+    this.spawnBurst(abPos, abHex, 16);
+    this.spawnShockwave(abPos, abHex, fired === 'cryoNova' ? 14 : 5.8, 0.52);
+
+    const eventId = `ab-${racer.id}-${Math.floor(this.raceTime * 1000)}`;
+    if (fired === 'sawblade') {
+      const sweepDir = (racer.steer !== 0 ? Math.sign(racer.steer) : racer.slotIndex % 2 === 0 ? 1 : -1) * 14;
+      this.spawnSawblade(eventId + '-saw', racer.id, racer.s + 2.8, racer.lat, sweepDir);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, latVel: sweepDir, s: racer.s, lat: racer.lat, color: abHex });
+      if (this.isMultiplayer && racer.isPlayer) {
+        this.callbacks.onEmitEvent?.({ eventId: eventId + '-saw', kind: 'sawblade', ownerId: racer.id, s: racer.s + 2.8, lat: racer.lat });
       }
-    } else if (fired === 'afterburn') {
-      this.spawnOilSlick(`${eventId}-a`, player.id, player.s - 4.0, player.lat);
-      const abTail = roadToWorld(player.s - 2.0, player.lat, 0.55);
+    } else if (fired === 'cloakSpike') {
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
+      this.spawnCaltropFan(eventId + '-cal', racer.id, racer.s - 3.6, racer.lat, true);
+      if (this.isMultiplayer && racer.isPlayer) {
+        this.callbacks.onEmitEvent?.({ eventId: eventId + '-cal', kind: 'caltrop', ownerId: racer.id, s: racer.s - 3.6, lat: racer.lat });
+      }
+    } else if (fired === 'napalm') {
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
+      this.spawnNapalmPatch(`${eventId}-nap0`, racer.id, racer.s - 3.8, racer.lat);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'napalm', eventId: `${eventId}-nap0`, ownerId: racer.id, s: racer.s - 3.8, lat: racer.lat, color: 0xf97316 });
+      const abTail = this.racerWorldPos(racer, -2.0, 0, 0.55);
       this.spawnBurst(abTail, 0xf97316, 20);
-      this.spawnBlast(abTail, 2.9, 0.42, 0xff9b38);
+      this.spawnBlast(abTail, 3.1, 0.42, 0xff9b38);
       this.spawnSmokePuff(abTail, 1.5, 3, 0x64748b);
-    } else if (fired === 'magnet') {
-      this.spawnBurst(roadToWorld(player.s, player.lat, 0.9), 0xc084fc, 20);
-      for (const other of this.racers) {
-        if (other.id === player.id) continue;
-        const ds = other.s - player.s;
-        if (ds > 2 && ds < 42 && !other.shieldTimer && !other.phaseTimer) {
-          other.speed *= 0.88;
-        }
+      if (this.isMultiplayer && racer.isPlayer) {
+        this.callbacks.onEmitEvent?.({ eventId: `${eventId}-nap0`, kind: 'napalm', ownerId: racer.id, s: racer.s - 3.8, lat: racer.lat });
       }
-    } else if (fired === 'stabilize') {
-      this.spawnBurst(roadToWorld(player.s, player.lat, 0.7), 0x34d399, 18);
+    } else if (fired === 'mortar') {
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
+      this.spawnMortar(eventId + '-mrt', racer.id, racer.s, racer.lat);
+      if (this.isMultiplayer && racer.isPlayer) {
+        this.callbacks.onEmitEvent?.({ eventId: eventId + '-mrt', kind: 'mortar', ownerId: racer.id, s: racer.s, lat: racer.lat });
+      }
+    } else if (fired === 'harpoon') {
+      this.spawnBurst(this.racerWorldPos(racer, 0, 0, 0.9), 0xc084fc, 20);
+      let closest: RacerEntity | null = null;
+      for (const other of this.racers) {
+        if (other === racer || other.finished || other.s <= racer.s || other.s - racer.s > 48) continue;
+        if (!closest || other.s < closest.s) closest = other;
+      }
+      this.replayRecorder.recordEvent({
+        t: this.raceTime,
+        kind: 'ability',
+        abilityId: fired,
+        eventId,
+        ownerId: racer.id,
+        targetId: closest?.id ?? null,
+        s: racer.s,
+        lat: racer.lat,
+        color: abHex,
+      });
+      this.recordCombatBroadcast({
+        id: `${eventId}-use`,
+        attacker: racer,
+        victim: closest,
+        source: fired,
+        verb: closest ? 'LOCKED' : 'USED',
+        tone: 'fired',
+      });
+      if (closest) {
+        racer.speed = Math.min(racer.speed + 10.5, Math.max(racer.speed, closest.speed + 6));
+        this.spawnHarpoonTether(racer.id, closest.id);
+        this.resolveCombatHit(racer, closest, 'harpoon', `${eventId}-hp`, 0.72);
+      }
+    } else if (fired === 'cryoNova') {
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
+      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
+      this.triggerAreaPulse(racer, 14, 'cryoNova', eventId, 0.72);
+      this.spawnIcePatch(eventId + '-ice', racer.id, racer.s - 3.6, racer.lat);
+      if (this.isMultiplayer && racer.isPlayer) {
+        this.callbacks.onEmitEvent?.({ eventId: eventId + '-ice', kind: 'ice', ownerId: racer.id, s: racer.s - 3.6, lat: racer.lat });
+      }
+    } else if (fired === 'gatling') {
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
+      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
+      const mPos = this.racerWorldPos(racer, 2.2, 0, 0.75);
+      this.spawnBurst(mPos, 0xfbbf24, 16);
+    } else if (fired === 'ramPlow') {
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
+      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
+      const nosePos = this.racerWorldPos(racer, 2.0, 0, 0.5);
+      this.spawnBurst(nosePos, 0x38bdf8, 18);
+    }
+    if (fired !== 'harpoon' && fired !== 'cryoNova' && fired !== 'gatling' && fired !== 'ramPlow') {
+      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
     }
     if (this.isMultiplayer) {
       this.callbacks.onEmitEvent?.({
         eventId,
         kind: 'ability',
-        ownerId: player.id,
+        ownerId: racer.id,
         abilityId: fired,
-        s: player.s,
-        lat: player.lat,
+        s: racer.s,
+        lat: racer.lat,
       });
     }
     this.emitHud();
   }
 
   private fireWeapon(racer: RacerEntity, weapon: WeaponId): void {
-    if (racer.isPlayer) {
-      this.audio.playWeaponFire(weapon);
-    }
+    racer.weaponAnimTimer = 0.7;
+    racer.weaponAnimKind = weapon;
+    const firePos = racer.isPlayer ? undefined : this.racerWorldPos(racer, 0, 0, 0.9);
+    this.audio.playWeaponFire(weapon, firePos);
     const eventId = `wp-${racer.id}-${weapon}-${Math.floor(this.raceTime * 1000)}-${Math.floor(Math.random() * 999)}`;
 
     if (weapon === 'turbo') {
@@ -1124,10 +2278,11 @@ export class GameEngine {
         this.trauma = Math.min(1, this.trauma + 0.22);
         this.showBanner('NITRO BOOST!', 'boost', 1.1);
       }
-      const p = roadToWorld(racer.s - 1.2, racer.lat, 0.6);
+      this.triggerVoice(racer, 'boost');
+      const p = this.racerWorldPos(racer, -1.2, 0, 0.6);
       this.spawnBurst(p, 0xf59e0b, 18);
       this.spawnBurst(p, 0xfef08a, 10);
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'boost', s: racer.s, lat: racer.lat, color: 0xf59e0b });
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'boost', weaponId: 'turbo', eventId, ownerId: racer.id, racerId: racer.id, isPlayer: racer.isPlayer, s: racer.s, lat: racer.lat, color: 0xf59e0b });
       this.spawnShockwave(p, 0xfbbf24, 5.2, 0.42);
       return;
     }
@@ -1137,15 +2292,17 @@ export class GameEngine {
       racer.shieldTimer = Math.max(racer.shieldTimer, 1.8);
       racer.invulnTimer = Math.max(racer.invulnTimer, 0.5);
       if (racer.isPlayer) this.showBanner('REPAIRED & SHIELDED', 'boost', 1.0);
-      const rp = roadToWorld(racer.s, racer.lat, 0.8);
+      const rp = this.racerWorldPos(racer, 0, 0, 0.8);
       this.spawnBurst(rp, 0x34d399, 20);
       this.spawnShockwave(rp, 0x34d399, 4.8, 0.48);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'repair', weaponId: 'repair', eventId, ownerId: racer.id, racerId: racer.id, s: racer.s, lat: racer.lat, color: 0x34d399 });
       return;
     }
 
     if (weapon === 'oil') {
       const s = racer.s - 3.6;
       this.spawnOilSlick(eventId, racer.id, s, racer.lat);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'oil', weaponId: 'oil', eventId, ownerId: racer.id, s, lat: racer.lat, color: 0x8b5cf6 });
       if (racer.isPlayer) this.showBanner('OIL DROPPED', 'warn', 0.9);
       this.spawnBurst(roadToWorld(s, racer.lat, 0.25), 0x8b5cf6, 14);
       this.spawnShockwave(roadToWorld(s, racer.lat, 0.2), 0xa855f7, 3.6, 0.36);
@@ -1158,6 +2315,7 @@ export class GameEngine {
     if (weapon === 'ice') {
       const s = racer.s - 3.6;
       this.spawnIcePatch(eventId, racer.id, s, racer.lat);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ice', weaponId: 'ice', eventId, ownerId: racer.id, s, lat: racer.lat, color: 0x67e8f9 });
       if (racer.isPlayer) this.showBanner('CRYO TRAP SET', 'info', 0.95);
       this.spawnBurst(roadToWorld(s, racer.lat, 0.35), 0x67e8f9, 18);
       this.spawnShockwave(roadToWorld(s, racer.lat, 0.25), 0x67e8f9, 4.4, 0.42);
@@ -1170,6 +2328,7 @@ export class GameEngine {
     if (weapon === 'mine') {
       const s = racer.s - 3.8;
       this.spawnPlasmaMine(eventId, racer.id, s, racer.lat);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'mine', weaponId: 'mine', eventId, ownerId: racer.id, s, lat: racer.lat, color: 0xfb7185 });
       if (racer.isPlayer) this.showBanner('MINE ARMED', 'warn', 0.95);
       this.spawnBurst(roadToWorld(s, racer.lat, 0.35), 0xfb7185, 16);
       this.spawnShockwave(roadToWorld(s, racer.lat, 0.25), 0xfb7185, 3.8, 0.4);
@@ -1180,26 +2339,21 @@ export class GameEngine {
     }
 
     if (weapon === 'sonic') {
-      racer.empFlashTimer = 0.65;
-      const spPos = roadToWorld(racer.s + 2.2, racer.lat, 0.7);
+      const spPos = this.racerWorldPos(racer, 2.2, 0, 0.85);
       this.spawnBurst(spPos, 0xa3e635, 24);
-      this.spawnShockwave(spPos, 0xa3e635, 12.5, 0.56);
-      this.spawnShockwave(roadToWorld(racer.s + 4.0, racer.lat, 0.5), 0xecfccb, 8.0, 0.44);
+      this.spawnSonicWave(spPos, racer.s, 0xa3e635, 12.2, 0.58);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'sonic', weaponId: 'sonic', eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: 0xa3e635 });
       if (racer.isPlayer) {
         this.trauma = Math.min(1, this.trauma + 0.28);
         this.showBanner('SONIC BLAST!', 'boost', 1.0);
       }
+      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: 'sonic', verb: 'FIRED', tone: 'fired' });
       for (const other of this.racers) {
         if (other.id === racer.id) continue;
         const ds = other.s - racer.s;
         if (ds >= -2 && ds <= 24 && Math.abs(other.lat - racer.lat) <= 6.5) {
           other.latVel += (other.lat >= racer.lat ? 1 : -1) * 11;
-          const out = applyHitToRacer(other, 0.55);
-          if (out === 'hit') {
-            racer.hitsLanded++;
-            this.spawnBurst(roadToWorld(other.s, other.lat, 1.0), 0xa3e635, 16);
-            if (other.isPlayer) this.audio.playImpact('sonic');
-          }
+          this.resolveCombatHit(racer, other, 'sonic', `${eventId}-${other.id}`, 0.55);
         }
       }
       if (this.isMultiplayer && racer.isPlayer) {
@@ -1210,14 +2364,16 @@ export class GameEngine {
 
     if (weapon === 'shock') {
       racer.empFlashTimer = 0.78;
-      const p = roadToWorld(racer.s, racer.lat, 0.7);
+      const p = this.racerWorldPos(racer, 0, 0, 0.7);
       this.spawnBurst(p, 0x38bdf8, 22);
       this.spawnBurst(p, 0xe0f2fe, 12);
-      this.spawnShockwave(p, 0x38bdf8, 12, 0.55);
+      this.spawnElectricArc(p, 0x38bdf8, 12, 0.55);
+      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'shock', weaponId: 'shock', eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: 0x38bdf8 });
       if (racer.isPlayer) {
         this.trauma = Math.min(1, this.trauma + 0.26);
         this.showBanner('SHOCK NOVA!', 'boost', 1.0);
       }
+      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: 'shock', verb: 'FIRED', tone: 'fired' });
       this.triggerAreaPulse(racer, 12, 'shock', eventId, 0.62);
       if (this.isMultiplayer && racer.isPlayer) {
         this.callbacks.onEmitEvent?.({
@@ -1232,37 +2388,194 @@ export class GameEngine {
       return;
     }
 
-    // Supersonic Homing Rocket — hunts the 1st-place racer ahead & flips rivals in its path
-    const leaderTarget = pickRocketTarget(racer.s, racer.id, this.racers);
-    const targetId = leaderTarget ? leaderTarget.id : null;
-    this.spawnRocket(eventId, racer.id, racer.s + 3.2, racer.lat, targetId);
-    const launchPos = roadToWorld(racer.s + 1.8, racer.lat, 0.85);
-    this.spawnSmokePuff(launchPos, 1.65, 3, 0xe2e8f0);
-    this.spawnBlast(launchPos, 3.1, 0.34, 0xffb347);
-    this.spawnBurst(launchPos, 0xf97316, 16);
-    this.spawnBurst(launchPos, 0xfef08a, 10);
-    this.spawnShockwave(launchPos, 0xf97316, 4.4, 0.36);
-    if (racer.isPlayer) {
-      this.trauma = Math.min(1, this.trauma + 0.28);
-      this.showBanner(leaderTarget ? 'LOCKED ON 1ST!' : 'ROCKET LAUNCHED!', 'boost', 1.15);
-    }
-    if (this.isMultiplayer && racer.isPlayer) {
-      this.callbacks.onEmitEvent?.({
-        eventId,
+    // Twin Supersonic Top-Attack Homing Rockets — locks 1st & 2nd ahead (or double-taps 1st if solo target)
+    const [targetA, targetB] = pickRocketTargets(racer.s, racer.id, this.racers);
+    const sameTarget = Boolean(targetA && targetB && targetA.id === targetB.id);
+    const shooterHover = this.getKartHoverHeight(racer, this.raceTime);
+    const launchBaseY = 0.95 + shooterHover;
+    const salvoSpecs = [
+      {
+        suffix: 'a',
+        latOffset: -0.72,
+        target: targetA,
+        cruiseAlt: 24.5 + shooterHover,
+        cruiseSpeed: 154,
+      },
+      {
+        suffix: 'b',
+        latOffset: 0.72,
+        target: targetB,
+        cruiseAlt: (sameTarget ? 30.5 : 26.5) + shooterHover,
+        cruiseSpeed: sameTarget ? 138 : 152,
+      },
+    ];
+    for (const spec of salvoSpecs) {
+      const mId = `${eventId}-${spec.suffix}`;
+      const startLat = Math.max(-WALL_HALF_WIDTH + 0.3, Math.min(WALL_HALF_WIDTH - 0.3, racer.lat + spec.latOffset));
+      const tId = spec.target ? spec.target.id : null;
+      this.spawnRocket(
+        mId,
+        racer.id,
+        racer.s + 3.2,
+        startLat,
+        tId,
+        spec.cruiseAlt,
+        spec.cruiseSpeed,
+        launchBaseY,
+      );
+      this.replayRecorder.recordEvent({
+        t: this.raceTime,
         kind: 'rocket',
-        ownerId: racer.id,
         weaponId: 'rocket',
+        eventId: mId,
+        ownerId: racer.id,
+        targetId: tId,
         s: racer.s + 3.2,
-        lat: racer.lat,
-        targetId: targetId ?? undefined,
+        lat: startLat,
+        color: 0xf97316,
+        cruiseAlt: spec.cruiseAlt,
+        cruiseSpeed: spec.cruiseSpeed,
       });
+      if (this.isMultiplayer && racer.isPlayer) {
+        this.callbacks.onEmitEvent?.({
+          eventId: mId,
+          kind: 'rocket',
+          ownerId: racer.id,
+          weaponId: 'rocket',
+          s: racer.s + 3.2,
+          lat: startLat,
+          targetId: tId ?? undefined,
+          cruiseAlt: spec.cruiseAlt,
+          cruiseSpeed: spec.cruiseSpeed,
+        });
+      }
     }
+    this.recordCombatBroadcast({
+      id: `${eventId}-lock`,
+      attacker: racer,
+      victim: targetA,
+      source: 'rocket',
+      verb: targetA ? 'LOCKED' : 'FIRED',
+      tone: 'fired',
+    });
+    const launchPos = this.racerWorldPos(racer, 1.8, 0, 0.85);
+    this.spawnSmokePuff(launchPos, 1.8, 4, 0xe2e8f0);
+    this.spawnBlast(launchPos, 3.4, 0.36, 0xffb347);
+    this.spawnBurst(launchPos, 0xf97316, 18);
+    this.spawnBurst(launchPos, 0xfef08a, 12);
+    this.spawnShockwave(launchPos, 0xf97316, 4.8, 0.36);
+    if (racer.isPlayer) {
+      this.trauma = Math.min(1, this.trauma + 0.32);
+      const banner =
+        targetA && targetB && !sameTarget
+          ? 'TWIN ROCKETS: 1ST & 2ND!'
+          : targetA
+            ? 'TWIN LOCK ON 1ST!'
+            : 'TWIN ROCKETS LAUNCHED!';
+      this.showBanner(banner, 'boost', 1.2);
+    }
+  }
+
+  private recordCombatBroadcast(opts: {
+    id?: string;
+    attacker?: RacerEntity | null;
+    victim?: RacerEntity | null;
+    source: CombatBroadcastSource;
+    verb: string;
+    tone: CombatFeedItem['tone'];
+  }): void {
+    const outcome: CombatFeedItem['outcome'] =
+      opts.verb === 'SHIELDED'
+        ? 'blocked'
+        : opts.verb === 'PHASED'
+          ? 'phased'
+          : opts.tone === 'fired'
+            ? 'fired'
+            : 'hit';
+    const item: CombatFeedItem = {
+      id: opts.id ?? `cf-${Math.floor(this.raceTime * 1000)}-${Math.floor(Math.random() * 9999)}`,
+      attackerId: opts.attacker?.id ?? null,
+      attackerName: opts.attacker?.name ?? null,
+      victimId: opts.victim?.id ?? null,
+      victimName: opts.victim?.name ?? null,
+      source: opts.source,
+      outcome,
+      weaponLabel: formatWeaponOrAbilityLabel(opts.source, opts.attacker?.customization.characterId),
+      verb: opts.verb,
+      tone: opts.tone,
+      involvesPlayer: Boolean(opts.attacker?.isPlayer || opts.victim?.isPlayer),
+      expiresAt: this.raceTime + COMBAT_FEED_TTL_SEC,
+    };
+    this.combatFeed = pushCombatFeedItem(this.combatFeed, item);
+    this.emitHud();
+  }
+
+  private resolveCombatHit(
+    owner: RacerEntity | undefined,
+    victim: RacerEntity,
+    kind: CombatHitKind,
+    eventId: string,
+    spinDuration = 0.7,
+  ): boolean {
+    if (this.isMultiplayer && !victim.isAI) {
+      if (owner?.isPlayer) {
+        this.callbacks.onEmitHit?.(victim.id, kind, eventId);
+      }
+      return false;
+    }
+    const outcome = applyHitToRacer(victim, spinDuration, kind);
+    this.recordCombatBroadcast({
+      id: `${eventId}-res-${victim.id}`,
+      attacker: owner,
+      victim,
+      source: kind,
+      verb: formatImpactVerb(kind, outcome),
+      tone: outcome === 'hit' ? 'hit' : 'blocked',
+    });
+    const profile = CRASH_PROFILES[kind] ?? CRASH_PROFILES.shock;
+    this.replayRecorder.recordEvent({
+      t: this.raceTime,
+      kind: 'impact',
+      impactKind: kind,
+      eventId,
+      ownerId: owner?.id,
+      victimId: victim.id,
+      s: victim.s,
+      lat: victim.lat,
+      color: profile.fxHex,
+      blocked: outcome !== 'hit',
+    });
+    if (outcome !== 'hit') return false;
+    if (owner) owner.hitsLanded++;
+    const hitPos = this.racerWorldPos(victim, 0, 0, 1.0);
+    this.spawnBurst(hitPos, profile.fxHex, 18);
+    this.spawnBurst(hitPos, profile.fxSecondaryHex, 8);
+    if (kind === 'sonic') {
+      this.spawnSonicWave(hitPos, victim.s, 0xa3e635, 7.2, 0.48);
+    } else if (kind === 'shock' || kind === 'emp' || kind === 'harpoon') {
+      victim.empFlashTimer = 0.65;
+      this.spawnElectricArc(hitPos, profile.fxHex, 6.2, 0.48);
+    } else {
+      this.spawnShockwave(hitPos, profile.fxHex, kind === 'mortar' ? 7.8 : 5.4, 0.48);
+    }
+    if (kind === 'mortar' || kind === 'napalm') {
+      this.spawnBlast(hitPos, 5.2, 0.48, kind === 'napalm' ? 0xff7b1a : 0x34d399);
+    }
+    this.audio.playImpact(kind, victim.isPlayer ? undefined : hitPos);
+    if (victim.isPlayer) {
+      this.trauma = Math.min(1, this.trauma + 0.56);
+      this.hitstopTimer = 0.035;
+      this.showBanner(profile.bannerText, profile.bannerTone, 1.2);
+    }
+    this.triggerVoice(owner, 'taunt');
+    this.triggerVoice(victim, 'hit');
+    return true;
   }
 
   private triggerAreaPulse(
     owner: RacerEntity,
     radius: number,
-    kind: 'shock' | 'emp',
+    kind: 'shock' | 'emp' | 'cryoNova',
     eventId: string,
     spinDuration = 0.62,
   ): void {
@@ -1270,24 +2583,7 @@ export class GameEngine {
       if (other.id === owner.id) continue;
       const dist = Math.hypot(other.s - owner.s, other.lat - owner.lat);
       if (dist <= radius) {
-        if (this.isMultiplayer && other.id !== owner.id && !other.isAI) {
-          if (owner.isPlayer) {
-            this.callbacks.onEmitHit?.(other.id, kind, eventId);
-          }
-        } else {
-          const outcome = applyHitToRacer(other, spinDuration);
-          if (outcome === 'hit') {
-            owner.hitsLanded++;
-            const hitPos = roadToWorld(other.s, other.lat, 1.0);
-            this.spawnBurst(hitPos, kind === 'emp' ? 0xfacc15 : 0x38bdf8, 16);
-            this.spawnBurst(hitPos, 0xffffff, 6);
-            if (other.isPlayer) {
-              this.audio.playImpact(kind);
-              this.trauma = Math.min(1, this.trauma + 0.48);
-              this.showBanner(kind === 'emp' ? 'SOLAR EMP HIT!' : 'SHOCKED!', 'hit', 1.15);
-            }
-          }
-        }
+        this.resolveCombatHit(owner, other, kind, `${eventId}-${other.id}`, spinDuration);
       }
     }
   }
@@ -1298,12 +2594,18 @@ export class GameEngine {
     s: number,
     lat: number,
     targetId: string | null,
+    cruiseAlt = 25.5,
+    cruiseSpeed = 154,
+    startY = 0.95,
   ): void {
     const group = new THREE.Group();
+    const spinGroup = new THREE.Group();
+    group.add(spinGroup);
+
     const crimsonMat = new THREE.MeshStandardMaterial({
       color: 0xdc2626,
       emissive: 0x7f1d1d,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.42,
       metalness: 0.48,
       roughness: 0.26,
     });
@@ -1312,8 +2614,8 @@ export class GameEngine {
     const hullMat = new THREE.MeshPhysicalMaterial({
       color: 0xdbe2ea,
       map: this.textures.brushedMetalMap,
-      bumpMap: this.textures.brushedMetalMap,
-      bumpScale: 0.008,
+      normalMap: this.textures.metalNormal,
+      roughnessMap: this.textures.metalRough,
       metalness: 0.88,
       roughness: 0.2,
       clearcoat: 0.85,
@@ -1326,6 +2628,13 @@ export class GameEngine {
       metalness: 0.35,
       roughness: 0.32,
       clearcoat: 0.7,
+    });
+    const accentFinMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.35,
+      metalness: 0.4,
+      roughness: 0.3,
     });
     const bodyPts = [
       new THREE.Vector2(0.01, -1.2),
@@ -1340,53 +2649,83 @@ export class GameEngine {
       new THREE.LatheGeometry(bodyPts, 24).rotateX(Math.PI / 2),
       hullMat,
     );
-    group.add(body);
+    spinGroup.add(body);
     const band = new THREE.Mesh(
       new THREE.CylinderGeometry(0.214, 0.214, 0.36, 24).rotateX(Math.PI / 2),
       crimsonMat,
     );
     band.position.z = -0.22;
-    group.add(band);
+    spinGroup.add(band);
+
+    // High-contrast spiral rib strips along fuselage so mid-air roll is unmistakable
+    const stripeGeo = new THREE.BoxGeometry(0.045, 0.025, 0.92);
+    for (let k = 0; k < 2; k++) {
+      const stripe = new THREE.Mesh(stripeGeo, accentFinMat);
+      const side = k === 0 ? 1 : -1;
+      stripe.position.set(side * 0.202, 0, 0.04);
+      stripe.rotation.x = side * 0.14;
+      spinGroup.add(stripe);
+    }
+
     const seeker = new THREE.Mesh(
       new THREE.SphereGeometry(0.08, 16, 14),
       new THREE.MeshBasicMaterial({ color: 0xfef08a }),
     );
     seeker.position.z = -1.16;
-    group.add(seeker);
+    spinGroup.add(seeker);
 
-    // 4 swept carbon-fiber stabilizer fins
-    const finGeo = new THREE.BoxGeometry(0.036, 0.34, 0.44);
+    // 4 swept carbon-fiber stabilizer fins (alternating orange/carbon makes spin crisp)
+    const finGeo = new THREE.BoxGeometry(0.036, 0.36, 0.46);
     for (let i = 0; i < 4; i++) {
-      const fin = new THREE.Mesh(finGeo, finMat);
+      const fin = new THREE.Mesh(finGeo, i % 2 === 0 ? accentFinMat : finMat);
       const ang = (i * Math.PI) / 2 + Math.PI / 4;
-      fin.position.set(Math.cos(ang) * 0.27, Math.sin(ang) * 0.27, 0.5);
+      fin.position.set(Math.cos(ang) * 0.275, Math.sin(ang) * 0.275, 0.5);
       fin.rotation.z = ang - Math.PI / 2;
-      group.add(fin);
+      spinGroup.add(fin);
     }
 
-    // Dual-layer plasma thruster plume
-    const outerPlume = new THREE.Mesh(
-      new THREE.ConeGeometry(0.25, 1.35, 16).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({
-        color: 0xf97316,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    outerPlume.position.z = 1.36;
-    group.add(outerPlume);
+    // Textured supersonic Mach-diamond rocket firetail (3 crossed additive planes + plasma core)
+    const flameGroup = new THREE.Group();
+    flameGroup.position.z = 0.72;
+    const flamePlaneGeo = new THREE.PlaneGeometry(0.84, 2.45).rotateX(-Math.PI / 2);
+    flamePlaneGeo.translate(0, 0, 1.225);
+    const flamePlaneMat = new THREE.MeshBasicMaterial({
+      map: this.textures.rocketFlameMap,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 3; i++) {
+      const plane = new THREE.Mesh(flamePlaneGeo, flamePlaneMat);
+      plane.rotation.z = (i * Math.PI) / 3;
+      flameGroup.add(plane);
+    }
     const innerCore = new THREE.Mesh(
-      new THREE.ConeGeometry(0.13, 0.88, 12).rotateX(Math.PI / 2),
+      new THREE.ConeGeometry(0.14, 1.05, 14).rotateX(Math.PI / 2).translate(0, 0, 0.525),
       new THREE.MeshBasicMaterial({
+        map: this.textures.rocketFlameMap,
         color: 0xfef9c3,
+        transparent: true,
+        opacity: 0.92,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
     );
-    innerCore.position.z = 1.15;
-    group.add(innerCore);
+    flameGroup.add(innerCore);
+    group.add(flameGroup);
+
+    const initPos = roadToWorld(s, lat, startY);
+    const initSp = sampleTrack(s);
+    group.position.set(initPos.x, initPos.y, initPos.z);
+    _mat4.makeBasis(
+      _vecA.set(initSp.right.x, initSp.right.y, initSp.right.z),
+      _vecB.set(initSp.up.x, initSp.up.y, initSp.up.z),
+      _vecC.set(-initSp.tangent.x, -initSp.tangent.y, -initSp.tangent.z),
+    );
+    group.quaternion.setFromRotationMatrix(_mat4);
 
     this.scene.add(group);
     this.rockets.push({
@@ -1395,11 +2734,139 @@ export class GameEngine {
       targetId,
       s,
       lat,
-      speed: 148, // ~533 km/h — faster than all karts including max boost
-      ttl: 18, // Long range so it can hunt down 1st place from anywhere on the 4.4km course
+      y: startY,
+      startY,
+      cruiseAlt,
+      pitchAngle: 0.12,
+      age: 0,
+      speed: cruiseSpeed,
+      ttl: 18, // Long range so it can hunt down 1st/2nd place from anywhere on the 4.4km course
+      spinAngle: 0,
       flippedIds: new Set<string>(),
       mesh: group,
+      spinGroup,
+      flameGroup,
     });
+  }
+
+  /** Aligns missile nose (-Z local axis) along its real 3D climb, cruise, and top-attack dive velocity vector. */
+  private orientRocketAlongFlight(
+    rk: ActiveRocket,
+    prevPos: { x: number; y: number; z: number },
+    currPos: { x: number; y: number; z: number },
+    dt: number,
+  ): void {
+    const sp = sampleTrack(rk.s);
+    const dx = currPos.x - prevPos.x;
+    const dy = currPos.y - prevPos.y;
+    const dz = currPos.z - prevPos.z;
+    if (dx * dx + dy * dy + dz * dz > 1e-6) {
+      _vecA.set(dx, dy, dz).normalize();
+    } else {
+      _vecA.set(sp.tangent.x, sp.tangent.y, sp.tangent.z).normalize();
+    }
+    _vecB.set(sp.up.x, sp.up.y, sp.up.z).normalize();
+    _vecC.crossVectors(_vecA, _vecB);
+    if (_vecC.lengthSq() < 1e-4) {
+      _vecC.set(sp.right.x, sp.right.y, sp.right.z);
+    } else {
+      _vecC.normalize();
+    }
+    const backX = -_vecA.x;
+    const backY = -_vecA.y;
+    const backZ = -_vecA.z;
+    const upX = backY * _vecC.z - backZ * _vecC.y;
+    const upY = backZ * _vecC.x - backX * _vecC.z;
+    const upZ = backX * _vecC.y - backY * _vecC.x;
+    _mat4.makeBasis(
+      _vecC,
+      _vecB.set(upX, upY, upZ).normalize(),
+      _vecA.set(backX, backY, backZ),
+    );
+    _quat.setFromRotationMatrix(_mat4);
+    if (rk.age <= dt * 1.5) {
+      rk.mesh.quaternion.copy(_quat);
+    } else {
+      rk.mesh.quaternion.slerp(_quat, 1 - Math.exp(-16 * dt));
+    }
+  }
+
+  private getKartHoverHeight(racer: RacerEntity | null | undefined, time: number): number {
+    if (!this.isAirMap() || !racer || racer.crash || racer.flipTimer > 0) return 0;
+    return this.comfort.reducedMotion
+      ? 0.88
+      : 0.9 + Math.sin(time * 3.4 + racer.slotIndex * 1.35) * 0.14;
+  }
+
+  private racerWorldPos(
+    racer: RacerEntity,
+    sOff = 0,
+    latOff = 0,
+    baseY = 0.75,
+    time = this.mode === 'replay' ? this.replayTime : this.raceTime,
+  ): { x: number; y: number; z: number } {
+    return roadToWorld(
+      racer.s + sOff,
+      racer.lat + latOff,
+      baseY + this.getKartHoverHeight(racer, time),
+    );
+  }
+
+  /** Spins missile fuselage, flickers firetail, and emits continuous 3D corkscrew smoke + embers along climb/dive. */
+  private stepRocketVisualTrail(
+    rk: ActiveRocket,
+    prevS: number,
+    dt: number,
+  ): void {
+    rk.spinAngle += dt * 18.5;
+    rk.spinGroup.rotation.z = rk.spinAngle;
+
+    const flickerW = 0.88 + Math.random() * 0.28;
+    const flickerLen = 0.9 + Math.random() * 0.36;
+    rk.flameGroup.scale.set(flickerW, flickerW, flickerLen);
+    rk.flameGroup.rotation.z = -rk.spinAngle * 0.65;
+
+    // Emit smoke puffs along the true 3D nozzle trajectory in climb, sky cruise, and top-attack dive
+    const nozzleLocal = new THREE.Vector3(0, 0, 0.95);
+    const tailWorld = nozzleLocal.clone().applyQuaternion(rk.mesh.quaternion).add(rk.mesh.position);
+    const sweepBack = Math.max(0.4, (rk.s - prevS) * 0.55);
+    const steps = 2;
+    for (let k = 1; k <= steps; k++) {
+      const swirlAngle = rk.spinAngle + k * 2.1;
+      const trailOff = new THREE.Vector3(
+        Math.cos(swirlAngle) * 0.16,
+        Math.sin(swirlAngle) * 0.14,
+        sweepBack * (k / steps),
+      )
+        .applyQuaternion(rk.mesh.quaternion)
+        .add(tailWorld);
+      const smokeTint = k % 2 === 0 ? 0xe2e8f0 : 0x94a3b8;
+      this.spawnSmokePuff(trailOff, 0.98 + (k % 2) * 0.24, 1, smokeTint);
+    }
+    this.spawnBurst(tailWorld, 0xf97316, 1);
+    if (Math.random() < 0.65) {
+      this.spawnBurst(tailWorld, 0xfef08a, 1);
+    }
+  }
+
+  /** Synchronizes continuous 3D missile screech audio after the camera listener is updated. */
+  private syncActiveMissileAudio(): void {
+    const active = this.mode === 'playing' || (this.mode === 'replay' && this.replayPlaying);
+    if (!active || this.rockets.length === 0) return;
+
+    for (const rk of this.rockets) {
+      if (this.mode === 'replay') {
+        const { spatialOpts } = this.getReplaySpatialContext(rk.ownerId);
+        this.audio.updateMissileScreech(rk.eventId, rk.mesh.position, {
+          maxDistance: Math.max(560, spatialOpts.maxDistance),
+          minGain: Math.max(0.08, spatialOpts.minGain),
+        });
+      } else {
+        this.audio.updateMissileScreech(rk.eventId, rk.mesh.position, {
+          maxDistance: 560,
+        });
+      }
+    }
   }
 
   private spawnOilSlick(eventId: string, ownerId: string, s: number, lat: number): void {
@@ -1563,6 +3030,8 @@ export class GameEngine {
     const steelMat = new THREE.MeshPhysicalMaterial({
       color: 0xcbd5e1,
       map: this.textures.brushedMetalMap,
+      normalMap: this.textures.metalNormal,
+      roughnessMap: this.textures.metalRough,
       metalness: 0.9,
       roughness: 0.22,
     });
@@ -1576,18 +3045,17 @@ export class GameEngine {
       group.add(claw);
     }
 
-    // Amber hazard trim ring on casing shoulder
-    const warnRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.76, 0.042, 8, 28),
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b }),
-    );
-    warnRing.rotation.x = Math.PI / 2;
-    warnRing.position.y = 0.32;
-    group.add(warnRing);
-
-    // Pulsing domed crimson-pink plasma core
+    // Recessed warning lens and six safety markings on the angled casing.
+    const tabs = new THREE.InstancedMesh(new THREE.BoxGeometry(.25, .024, .135),
+      new THREE.MeshStandardMaterial({ color: 0xffaa19, roughness: .46 }), 6);
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3;
+      const matrix = new THREE.Matrix4().makeRotationY(a).multiply(new THREE.Matrix4().makeRotationX(.21));
+      tabs.setMatrixAt(i, matrix.setPosition(.71 * Math.sin(a), .356, .71 * Math.cos(a)));
+    }
+    group.add(tabs);
     const pulseCore = new THREE.Mesh(
-      new THREE.SphereGeometry(0.44, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.CylinderGeometry(.34, .43, .13, 8),
       new THREE.MeshStandardMaterial({
         color: 0xf43f5e,
         emissive: 0xe11d48,
@@ -1596,12 +3064,12 @@ export class GameEngine {
         metalness: 0.15,
       }),
     );
-    pulseCore.position.y = 0.26;
+    pulseCore.position.y = 0.34;
     group.add(pulseCore);
 
-    // Rotating dashed ground proximity trigger ring
-    const pulseRing = new THREE.Mesh(
-      new THREE.RingGeometry(1.38, 1.52, 24),
+    // Keep the warning footprint readable from the chase view.
+    const pulseRing = new THREE.InstancedMesh(
+      new THREE.RingGeometry(1.38, 1.52, 4, 1, 0, Math.PI / 9),
       new THREE.MeshBasicMaterial({
         color: 0xfb7185,
         transparent: true,
@@ -1610,7 +3078,9 @@ export class GameEngine {
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
+      12,
     );
+    for (let i = 0; i < 12; i++) pulseRing.setMatrixAt(i, new THREE.Matrix4().makeRotationZ(i * Math.PI / 6));
     pulseRing.rotation.x = -Math.PI / 2;
     pulseRing.position.y = 0.025;
     group.add(pulseRing);
@@ -1628,6 +3098,123 @@ export class GameEngine {
       pulseRing,
       age: 0,
     });
+  }
+
+  private spawnSingleCaltropCluster(eventId: string, ownerId: string, s: number, lat: number): void {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x10b981, metalness: 0.78, roughness: 0.25, emissive: 0x059669, emissiveIntensity: 0.45 });
+    const geo = new THREE.OctahedronGeometry(0.42, 0);
+    const grp = new THREE.Group();
+    const pos = roadToWorld(s, lat, 0.22);
+    grp.position.set(pos.x, pos.y, pos.z);
+    for (let k = -1; k <= 1; k++) {
+      const spike = new THREE.Mesh(geo, steelMat);
+      spike.position.set(k * 0.45, 0.12, (k % 2) * 0.3);
+      grp.add(spike);
+    }
+    this.scene.add(grp);
+    this.oils.push({ eventId, ownerId, kind: 'caltrop', s, lat, ttl: 15, mesh: grp, age: 0 });
+  }
+
+  private spawnCaltropFan(eventId: string, ownerId: string, s: number, lat: number, record = false): void {
+    const offsets = [-2.2, 0, 2.2];
+    offsets.forEach((dx, idx) => {
+      const cLat = Math.max(-WALL_HALF_WIDTH + 0.8, Math.min(WALL_HALF_WIDTH - 0.8, lat + dx));
+      const calId = `${eventId}-${idx}`;
+      this.spawnSingleCaltropCluster(calId, ownerId, s, cLat);
+      if (record) {
+        this.replayRecorder.recordEvent({
+          t: this.raceTime,
+          kind: 'caltrop',
+          eventId: calId,
+          ownerId,
+          s,
+          lat: cLat,
+          color: 0x10b981,
+        });
+      }
+    });
+  }
+
+  private spawnNapalmPatch(eventId: string, ownerId: string, s: number, lat: number): void {
+    const grp = new THREE.Group();
+    const pos = roadToWorld(s, lat, 0.08);
+    const sp = sampleTrack(s);
+    grp.position.set(pos.x, pos.y, pos.z);
+    _mat4.makeBasis(
+      _vecA.set(sp.right.x, sp.right.y, sp.right.z),
+      _vecB.set(sp.up.x, sp.up.y, sp.up.z),
+      _vecC.set(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
+    );
+    grp.quaternion.setFromRotationMatrix(_mat4);
+    const ring = new THREE.Mesh(
+      new THREE.CircleGeometry(2.3, 18),
+      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.78, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    grp.add(ring);
+    const core = new THREE.Mesh(
+      new THREE.ConeGeometry(1.15, 0.85, 8),
+      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    core.position.y = 0.38;
+    grp.add(core);
+    this.scene.add(grp);
+    this.oils.push({ eventId, ownerId, kind: 'napalm', s, lat, ttl: 14, mesh: grp, age: 0 });
+  }
+
+  private spawnSawblade(eventId: string, ownerId: string, s: number, lat: number, latVel: number): void {
+    const grp = new THREE.Group();
+    const teeth = new THREE.Shape();
+    for (let i = 0; i < 20; i++) {
+      const a = i * Math.PI / 10;
+      if (!i) teeth.moveTo(.91, 0);
+      teeth.lineTo(1.19 * Math.cos(a + .04), 1.19 * Math.sin(a + .04));
+      teeth.lineTo(.91 * Math.cos(a + .29), .91 * Math.sin(a + .29));
+    }
+    teeth.closePath();
+    for (let i = 0; i < 6; i++) {
+      const vent = new THREE.Path();
+      vent.absarc(.59 * Math.cos(i * Math.PI / 3), .59 * Math.sin(i * Math.PI / 3), .14, 0, Math.PI * 2, true);
+      teeth.holes.push(vent);
+    }
+    const blade = new THREE.Mesh(
+      new THREE.ExtrudeGeometry(teeth, { depth: .09, bevelSize: .015, bevelThickness: .012, bevelSegments: 1, curveSegments: 5 }).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0xd8e0e6, metalness: .68, roughness: .31 }),
+    );
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(.24, .36, .24, 8),
+      new THREE.MeshStandardMaterial({ color: 0x702908, emissive: 0xfa4908, emissiveIntensity: .85 }));
+    hub.position.y = .07;
+    grp.add(blade, hub);
+    this.scene.add(grp);
+    this.sawblades.push({ eventId, ownerId, s, lat, speed: 84, latVel, ttl: 4.5, bounced: false, mesh: grp });
+  }
+
+  private spawnMortar(eventId: string, ownerId: string, s: number, lat: number): void {
+    const targetS = Math.min(4360, s + 26);
+    const targetPos = roadToWorld(targetS, lat, 0.08);
+    const shellMesh = new THREE.Mesh(
+      new THREE.LatheGeometry([[0,-.68],[.18,-.68],[.17,-.44],[.3,-.24],[.31,.17],[.26,.38],[.095,.65],[0,.69]]
+        .map(([x,y]) => new THREE.Vector2(x,y)), 16),
+      new THREE.MeshStandardMaterial({ color: 0x455344, metalness: .52, roughness: .38 }),
+    );
+    const reticleMesh = new THREE.Mesh(
+      new THREE.RingGeometry(4.4, 5.6, 28),
+      new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    reticleMesh.position.set(targetPos.x, targetPos.y + 0.08, targetPos.z);
+    reticleMesh.rotation.x = -Math.PI / 2;
+    this.scene.add(shellMesh);
+    this.scene.add(reticleMesh);
+    this.mortars.push({ eventId, ownerId, startS: s, targetS, startLat: lat, targetLat: lat, age: 0, flightDuration: 0.65, shellMesh, reticleMesh });
+  }
+
+  private spawnHarpoonTether(ownerId: string, targetId: string): void {
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.08, 1, 8).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    this.scene.add(mesh);
+    this.harpoons.push({ ownerId, targetId, ttl: 0.65, mesh });
   }
 
   private spawnBurst(pos: { x: number; y: number; z: number }, hex: number, count: number): void {
@@ -1721,9 +3308,9 @@ export class GameEngine {
     maxScale: number,
     duration = 0.46,
   ): void {
-    const geo = new THREE.PlaneGeometry(2.1, 2.1);
+    const geo = impactStreaks();
     const mat = new THREE.MeshBasicMaterial({
-      map: this.textures.shockArcMap,
+      vertexColors: true,
       color: hex,
       side: THREE.DoubleSide,
       transparent: true,
@@ -1732,11 +3319,104 @@ export class GameEngine {
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.rotation.z = Math.random() * Math.PI * 2;
+    mat.forceSinglePass = true;
+    mesh.rotation.y = Math.random() * Math.PI * 2;
     mesh.position.set(pos.x, pos.y + 0.16, pos.z);
     this.scene.add(mesh);
     this.shockwaves.push({ mesh, age: 0, duration, maxScale });
+  }
+
+  /** Spawns forward-propagating concentric acoustic pressure rings & discs exclusively for Sonic Horn VFX. */
+  private spawnSonicWave(
+    pos: { x: number; y: number; z: number },
+    s: number,
+    hex: number,
+    maxScale: number,
+    duration = 0.56,
+  ): void {
+    const sp = sampleTrack(s);
+    const forward = new THREE.Vector3(sp.tangent.x, sp.tangent.y, sp.tangent.z).normalize();
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y + 0.35, pos.z);
+    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), forward);
+
+    const discMat = new THREE.MeshBasicMaterial({
+      map: this.textures.sonicWaveMap,
+      color: hex,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const disc = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.8), discMat);
+    group.add(disc);
+
+    const ringMatA = new THREE.MeshBasicMaterial({
+      color: 0xd9f99d,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.055, 8, 28), ringMatA);
+    group.add(ringA);
+
+    const ringMatB = new THREE.MeshBasicMaterial({
+      color: hex,
+      transparent: true,
+      opacity: 0.84,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.042, 8, 24), ringMatB);
+    ringB.position.z = 0.45;
+    group.add(ringB);
+
+    this.scene.add(group);
+    this.sonicWaves.push({ group, forward, age: 0, duration, maxScale });
+  }
+
+  /** Spawns jagged forked plasma lightning bolts & arc flash exclusively for Electrical weapon/hazard VFX. */
+  private spawnElectricArc(
+    pos: { x: number; y: number; z: number },
+    hex: number,
+    maxScale: number,
+    duration = 0.48,
+  ): void {
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y + 0.16, pos.z);
+    group.rotation.y = Math.random() * Math.PI * 2;
+
+    const boltGeo = electricArcStreaks();
+    const boltMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      color: hex,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    boltMat.forceSinglePass = true;
+    group.add(new THREE.Mesh(boltGeo, boltMat));
+
+    const haloMat = new THREE.MeshBasicMaterial({
+      map: this.textures.electricArcMap,
+      color: hex,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const halo = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.75), haloMat);
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.25;
+    group.add(halo);
+
+    this.scene.add(group);
+    this.electricArcs.push({ group, age: 0, duration, maxScale });
   }
 
   private showBanner(text: string, tone: 'info' | 'boost' | 'hit' | 'warn', seconds: number): void {
@@ -1756,6 +3436,8 @@ export class GameEngine {
       tireTreadMap: this.textures.tireTreadMap,
       suitFabricMap: this.textures.suitFabricMap,
       brushedMetalMap: this.textures.brushedMetalMap,
+      metalNormal: this.textures.metalNormal,
+      metalRough: this.textures.metalRough,
       contactShadowMap: this.textures.contactShadowMap,
     });
     this.scene.add(this.showcaseRig.root);
@@ -1767,10 +3449,17 @@ export class GameEngine {
     }
   }
 
+  private isAirMap(): boolean {
+    const activeMap =
+      this.mode === 'replay' ? (this.lastReplay?.mapId ?? this.currentMapId) : this.currentMapId;
+    return activeMap === 'air';
+  }
+
   private updateShowcasePlacement(): void {
     if (!this.showcaseRig) return;
     this.showcaseRig.root.visible = true;
-    const pos = roadToWorld(START_S + 8.5, 0.4, 0.02);
+    const airborne = this.isAirMap();
+    const pos = roadToWorld(START_S + 8.5, 0.4, airborne ? 0.02 : 0.02);
     const sp = sampleTrack(START_S + 8.5);
     this.showcaseRig.root.position.set(pos.x, pos.y, pos.z);
     _mat4.makeBasis(
@@ -1779,6 +3468,22 @@ export class GameEngine {
       _vecC.set(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
     );
     this.showcaseRig.root.quaternion.setFromRotationMatrix(_mat4);
+    const hoverY = airborne ? 0.86 + Math.sin(this.titleTime * 2.8) * 0.1 : 0;
+    this.showcaseRig.bodyGroup.position.set(0, hoverY, 0);
+    this.showcaseRig.wheelGroup.position.set(0, hoverY, 0);
+    this.showcaseRig.shadowDisc.position.set(0, 0.025, 0);
+    this.showcaseRig.shadowDisc.scale.setScalar(airborne ? 0.84 : 1);
+    this.showcaseRig.wheelSpinners.forEach((spinner, i) => {
+      spinner.rotation.order = 'ZYX';
+      spinner.rotation.x = airborne ? this.titleTime * 18 + i * 0.8 : 0;
+      spinner.rotation.z = airborne ? -this.showcaseRig!.wheelSides[i] * Math.PI * 0.44 : 0;
+    });
+    this.showcaseRig.hoverThrusters.forEach((t, i) => {
+      t.visible = airborne;
+      if (airborne) {
+        t.scale.set(1, 0.88 + Math.sin(this.titleTime * 28 + i) * 0.18, 1);
+      }
+    });
   }
 
   private spawnRigsForRacers(): void {
@@ -1788,6 +3493,8 @@ export class GameEngine {
         tireTreadMap: this.textures.tireTreadMap,
         suitFabricMap: this.textures.suitFabricMap,
         brushedMetalMap: this.textures.brushedMetalMap,
+        metalNormal: this.textures.metalNormal,
+        metalRough: this.textures.metalRough,
         contactShadowMap: this.textures.contactShadowMap,
       });
       this.rigs.set(r.id, rig);
@@ -1795,27 +3502,63 @@ export class GameEngine {
     });
   }
 
-  private clearRaceActors(): void {
+  private disposeRigs(): void {
+    this.endGrid();
     this.rigs.forEach((rig) => {
       this.scene.remove(rig.root);
       rig.dispose();
     });
     this.rigs.clear();
-    this.racers = [];
+  }
 
-    this.rockets.forEach((rk) => this.scene.remove(rk.mesh));
+  private clearTransientCombatActors(): void {
+    this.audio.stopAllMissileScreeches();
+    this.rockets.forEach((rk) => {
+      this.scene.remove(rk.mesh);
+      disposeObject3D(rk.mesh);
+    });
     this.rockets = [];
     this.oils.forEach((ol) => {
       this.scene.remove(ol.mesh);
       disposeObject3D(ol.mesh);
     });
     this.oils = [];
+    this.sawblades.forEach((sb) => {
+      this.scene.remove(sb.mesh);
+      disposeObject3D(sb.mesh);
+    });
+    this.sawblades = [];
+    this.mortars.forEach((mt) => {
+      this.scene.remove(mt.shellMesh);
+      this.scene.remove(mt.reticleMesh);
+      mt.shellMesh.geometry.dispose();
+      (mt.shellMesh.material as THREE.Material).dispose();
+      mt.reticleMesh.geometry.dispose();
+      (mt.reticleMesh.material as THREE.Material).dispose();
+    });
+    this.mortars = [];
+    this.harpoons.forEach((hp) => {
+      this.scene.remove(hp.mesh);
+      hp.mesh.geometry.dispose();
+      (hp.mesh.material as THREE.Material).dispose();
+    });
+    this.harpoons = [];
     this.shockwaves.forEach((sw) => {
       this.scene.remove(sw.mesh);
       sw.mesh.geometry.dispose();
       (sw.mesh.material as THREE.Material).dispose();
     });
     this.shockwaves = [];
+    this.sonicWaves.forEach((sw) => {
+      this.scene.remove(sw.group);
+      disposeObject3D(sw.group);
+    });
+    this.sonicWaves = [];
+    this.electricArcs.forEach((ea) => {
+      this.scene.remove(ea.group);
+      disposeObject3D(ea.group);
+    });
+    this.electricArcs = [];
     this.blastSprites.forEach((s) => {
       s.active = false;
       s.sprite.visible = false;
@@ -1824,6 +3567,22 @@ export class GameEngine {
       s.active = false;
       s.sprite.visible = false;
     });
+    for (let i = 0; i < this.particles.length; i++) {
+      this.particles[i].active = false;
+      _dummy.position.set(0, -999, 0);
+      _dummy.scale.setScalar(0.001);
+      _dummy.updateMatrix();
+      this.particleMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private clearRaceActors(): void {
+    this.disposeRigs();
+    this.driverDirector.reset();
+    this.racers = [];
+    this.combatFeed = [];
+    this.clearTransientCombatActors();
   }
 
   private resetWorldObjects(): void {
@@ -1831,6 +3590,8 @@ export class GameEngine {
       c.respawnAt = 0;
       c.group.visible = true;
       c.beacon.visible = true;
+      c.group.scale.setScalar(1);
+      c.groundMarkers.forEach(marker => { marker.visible = true; });
     });
     this.pickupRevealWeapon = null;
     this.pickupRevealTimer = 0;
@@ -1880,10 +3641,27 @@ export class GameEngine {
       }
     }
 
-    // Use character ability periodically
+    // Use character Death Race ability opportunistically
     ai.aiAbilityTimer -= dt;
     if (ai.aiAbilityTimer <= 0 && ai.abilityCooldown <= 0 && !ai.finished) {
-      activateCharacterAbility(ai);
+      const ability = getCharacter(ai.customization.characterId).abilityId;
+      const anyTargetAhead = this.racers.some((r) => r !== ai && r.s > ai.s && r.s - ai.s < 46);
+      const laneTargetAhead = this.racers.some(
+        (r) => r !== ai && r.s > ai.s && r.s - ai.s < 38 && Math.abs(r.lat - ai.lat) < 3.0,
+      );
+      const chased = this.racers.some((r) => r !== ai && ai.s > r.s && ai.s - r.s < 22);
+      const close = this.racers.some((r) => r !== ai && Math.abs(r.s - ai.s) < 13);
+      const opportunity: Record<AbilityId, boolean> = {
+        gatling: laneTargetAhead,
+        ramPlow: close,
+        sawblade: anyTargetAhead,
+        cloakSpike: chased,
+        harpoon: anyTargetAhead,
+        napalm: chased || Math.abs(sp.curvature) < 0.004,
+        mortar: this.racers.some((r) => r !== ai && r.s > ai.s + 14 && r.s - ai.s < 42),
+        cryoNova: close,
+      };
+      if (opportunity[ability]) this.useRaceAbility(ai);
       ai.aiAbilityTimer = 6.0 + Math.random() * 4.5;
     }
 
@@ -1949,6 +3727,13 @@ export class GameEngine {
         this.pickupRevealWeapon = null;
       }
     }
+    if (this.voiceCalloutTimer > 0) {
+      this.voiceCalloutTimer -= dt;
+      if (this.voiceCalloutTimer <= 0) {
+        this.voiceCalloutTimer = 0;
+        this.activeVoiceCallout = null;
+      }
+    }
 
     // Drift sunlit alpine clouds across the valley sky
     this.world.clouds.forEach((cl, i) => {
@@ -1988,40 +3773,75 @@ export class GameEngine {
           oh.pulseMesh.scale.set(0.55 + intensity * 0.65, eruptScale, 0.55 + intensity * 0.65);
           oh.pulseMesh.position.y = 0.35 + eruptScale * 2.1;
           oh.pulseMat.opacity = 0.2 + intensity * 0.78;
+        } else if (oh.def.kind === 'skyMine' || oh.def.kind === 'dustDevil') {
+          const lat = getActiveObstacleLat(oh.def, obsTime);
+          const bob = oh.def.kind === 'skyMine' ? Math.sin(obsTime * 3.2 + (oh.def.phase ?? 0)) * 0.26 : 0;
+          const pos = roadToWorld(oh.def.s, lat, bob);
+          oh.mesh.position.set(pos.x, pos.y, pos.z);
+          oh.mesh.rotation.y = obsTime * (oh.def.kind === 'dustDevil' ? 6.5 : 1.8);
+        } else if (oh.def.kind === 'gustRing') {
+          oh.mesh.rotation.z = obsTime * 2.8 + (oh.def.phase ?? 0);
         }
       }
     }
 
-    // Update crates spin, beacon sync & respawn
-    const bobTime = now * 0.0028;
-    this.world.crates.forEach((c) => {
-      if (c.respawnAt > 0 && this.raceTime >= c.respawnAt) {
-        c.respawnAt = 0;
-        c.group.visible = true;
-        c.beacon.visible = true;
-      }
-      if (c.group.visible) {
-        c.group.rotation.y += dt * 1.65;
-        c.group.position.y = c.baseY + Math.sin(bobTime + c.index * 0.7) * 0.22;
-        c.core.rotation.x += dt * 2.4;
-      }
+    // Evaluate pickup presentation on the race clock; pause and seeks cannot drift.
+    const visualTime = this.mode === 'replay' ? this.replayTime :
+      ['playing', 'paused', 'intro', 'countdown', 'gameover'].includes(this.mode) ? this.raceTime : this.titleTime;
+    this.world.crates.forEach(c => {
+      const scale = pickupScale(visualTime, c.respawnAt, this.comfort.reducedMotion);
+      c.group.visible = scale > 0.001;
+      c.group.scale.setScalar(Math.max(0.001, scale));
+      c.beacon.visible = c.respawnAt <= visualTime;
+      c.groundMarkers.forEach(marker => { marker.visible = c.beacon.visible; });
+      c.group.rotation.y = this.comfort.reducedMotion ? 0 : visualTime * 0.55 + c.index * 0.7;
+      c.group.position.y = c.baseY + (this.comfort.reducedMotion ? 0 : Math.sin(visualTime * 2 + c.index) * 0.08);
+      c.core.rotation.x = this.comfort.reducedMotion ? 0.8 : 0.8 + Math.sin(visualTime * 1.3) * 0.25;
     });
 
+    if (this.showcaseRig?.root.visible && !this.comfort.reducedMotion) {
+      const { headPivot, gunnerHeadPivot } = this.showcaseRig;
+      headPivot.rotation.set(0.025 * Math.sin(this.titleTime * 2), 0.17 * Math.sin(this.titleTime), 0);
+      gunnerHeadPivot.rotation.y = 0.38 * Math.cos(this.titleTime * 1.3);
+    }
     if (this.mode === 'title' || this.mode === 'lobby') {
       this.titleTime += dt;
       this.updateTitleCamera(dt);
       if (this.showcaseRig) {
-        this.showcaseRig.bodyGroup.position.y = Math.sin(this.titleTime * 4) * 0.015;
+        if (this.isAirMap()) {
+          this.updateShowcasePlacement();
+        } else {
+          this.showcaseRig.bodyGroup.position.y = Math.sin(this.titleTime * 4) * 0.015;
+        }
       }
     } else if (this.mode === 'garage') {
       this.titleTime += dt;
       if (!this.garageDragging) {
         this.garageDragYaw += dt * 0.26;
       }
+      if (this.showcaseRig && this.isAirMap()) {
+        this.updateShowcasePlacement();
+      }
       this.updateGarageCamera(dt);
+    } else if (this.mode === 'intro') {
+      const elapsed = (now - this.gridStartedAt) / 1000;
+      if (!this.isMultiplayer && elapsed >= gridDuration(this.racers.length)) {
+        this.startLights(LIGHTS_SECONDS);
+        this.syncRacerTransforms(0);
+        this.updateRaceCamera(dt);
+      } else {
+        this.grid ??= new GridIntro(this.racers, this.rigs);
+        this.grid.resetPose();
+        this.syncRacerTransforms(0);
+        const index = this.grid.update(elapsed, this.camera, this.comfort.reducedMotion);
+        if (index !== this.gridIndex) {
+          this.gridIndex = index;
+          this.emitHud();
+        }
+      }
     } else if (this.mode === 'countdown') {
       if (!this.isMultiplayer) {
-        this.countdownTimer -= dt;
+        this.countdownTimer -= rawDt;
         const currInt = Math.ceil(this.countdownTimer);
         if (currInt !== this.lastCountdownInt && currInt > 0 && currInt <= 3) {
           this.lastCountdownInt = currInt;
@@ -2032,6 +3852,7 @@ export class GameEngine {
           this.countdownTimer = 0;
           this.mode = 'playing';
           this.audio.playCountdown(true);
+          this.audio.setRaceBgmActive(true);
           this.showBanner('GO!', 'boost', 1.15);
           this.emitHud();
         }
@@ -2048,39 +3869,61 @@ export class GameEngine {
       this.updateRaceCamera(dt);
     } else if (this.mode === 'replay') {
       const data = this.lastReplay;
+      const simDt = this.replayPlaying ? dt * this.replaySpeed : 0;
       if (data) {
         if (this.replayPlaying) {
-          this.replayTime += dt * this.replaySpeed;
+          this.replayTime += simDt;
           if (this.replayTime >= data.duration) {
             this.replayTime = data.duration;
             this.replayPlaying = false;
+            this.audio.setRaceBgmActive(false);
           }
         }
-        // Trigger recorded VFX bursts/shockwaves as replay timestamp sweeps past them
+        this.applyReplayPose(this.replayTime);
         while (
           this.replayPrevEventCursor < data.events.length &&
           data.events[this.replayPrevEventCursor].t <= this.replayTime
         ) {
-          const ev = data.events[this.replayPrevEventCursor++];
-          const evPos = roadToWorld(ev.s, ev.lat, 0.65);
-          this.spawnBurst(evPos, ev.color, 18);
-          this.spawnShockwave(evPos, ev.color, ev.kind === 'rocket' ? 9.5 : 5.6, 0.5);
-          if (ev.kind === 'rocket') {
-            this.spawnBlast(evPos, 4.8, 0.48, 0xffa845);
-            this.spawnSmokePuff(evPos, 1.9, 3, 0x475569);
-          }
+          this.playReplayEvent(data.events[this.replayPrevEventCursor++]);
         }
-        this.applyReplayPose(this.replayTime);
-        this.syncRacerTransforms(dt);
+        const voices = data.voices ?? [];
+        while (
+          this.replayPrevVoiceCursor < voices.length &&
+          voices[this.replayPrevVoiceCursor].t <= this.replayTime
+        ) {
+          this.playReplayVoice(voices[this.replayPrevVoiceCursor++]);
+        }
+        if (simDt > 0) {
+          this.stepReplayProjectiles(simDt);
+        }
+        this.syncRacerTransforms(simDt);
         this.updateReplayCamera(dt);
+        this.updateReplayAudio(this.replayPlaying);
       }
     } else if (this.mode === 'paused' || this.mode === 'gameover') {
       if (this.mode === 'gameover') {
+        this.syncRacerTransforms(0);
         this.updateRaceCamera(dt);
       }
     }
 
-    this.stepParticles(dt);
+    this.stepParticles(this.mode === 'replay' ? (this.replayPlaying ? dt * this.replaySpeed : 0) : dt);
+    this.elapsedFocusTime += dt;
+    const focusRacer =
+      this.mode === 'replay'
+        ? (this.racers[this.replayFocusIndex] ?? this.racers[0])
+        : this.racers.find((r) => r.isPlayer);
+    const focusSpeedKmh = (focusRacer?.speed ?? 0) * 3.6;
+    updateFocusUniforms(
+      this.focusUniforms,
+      this.camera.position,
+      this.elapsedFocusTime,
+      focusSpeedKmh,
+      this.focusQuality,
+    );
+    this.camera.getWorldDirection(_vecA);
+    this.audio.updateListener(this.camera.position, _vecA, this.camera.up);
+    this.syncActiveMissileAudio();
     this.renderer.render(this.scene, this.camera);
 
     this.hudEmitAccum += dt;
@@ -2094,26 +3937,43 @@ export class GameEngine {
 
   private stepRaceSimulation(dt: number): void {
     this.raceTime += dt;
+    this.combatFeed = pruneCombatFeed(this.combatFeed, this.raceTime);
 
     for (const r of this.racers) {
       if (r.isPlayer) {
         const res = stepRacerPhysics(r, this.getPlayerInput(), dt, this.raceTime);
+        if (res.respawnedNow) {
+          const rp = this.racerWorldPos(r, 0, 0, 0.75);
+          this.spawnBurst(rp, 0x38bdf8, 18);
+          this.spawnShockwave(rp, 0x38bdf8, 5.2, 0.44);
+          this.audio.playRespawnShield();
+          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'respawn', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0x38bdf8 });
+          this.showBanner('RESPAWN SHIELD!', 'info', 1.1);
+        }
         if (res.hitWall) {
           this.trauma = Math.min(1, this.trauma + 0.24);
           this.audio.playWallBump();
-          this.spawnBurst(roadToWorld(r.s, r.lat, 0.5), 0xe2e8f0, 6);
+          this.spawnBurst(this.racerWorldPos(r, 0, 0, 0.5), 0xe2e8f0, 6);
+          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'wall', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0xe2e8f0 });
         }
         if (res.driftBoostTriggered) {
           this.audio.playBoost();
           this.trauma = Math.min(1, this.trauma + 0.16);
           this.showBanner('DRIFT BOOST!', 'boost', 0.85);
-          const bp = roadToWorld(r.s - 1.2, r.lat, 0.45);
+          this.triggerVoice(r, 'boost');
+          const bp = this.racerWorldPos(r, -1.2, 0, 0.45);
           this.spawnBurst(bp, 0x38bdf8, 16);
           this.spawnShockwave(bp, 0x38bdf8, 4.2, 0.36);
-          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'boost', s: r.s, lat: r.lat, color: 0x38bdf8 });
+          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'boost', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0x38bdf8 });
         }
         if (res.finishedNow) {
           this.audio.playFinish();
+          this.triggerVoice(r, 'finish');
+          const celebration: GestureEvent = { racerId: r.id, kind: 'celebrate',
+            t: Math.max(0, this.raceTime - 0.3), duration: 1.8, seed: r.slotIndex };
+          this.driverDirector.accept(celebration);
+          this.replayRecorder.recordGesture(celebration);
+          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'finish', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0xfacc15 });
           this.replayRecorder.recordFrame(this.raceTime, this.racers, true);
           const saved = this.replayRecorder.finalize(this.raceTime);
           if (saved) {
@@ -2121,6 +3981,7 @@ export class GameEngine {
             saveReplayToStorage(saved);
           }
           this.mode = 'gameover';
+          this.audio.setRaceBgmActive(false);
           this.showBanner(`FINISH — #${r.rank}!`, 'boost', 3.0);
           if (this.isMultiplayer) {
             this.callbacks.onEmitFinish?.(this.raceTime);
@@ -2129,7 +3990,13 @@ export class GameEngine {
         }
       } else if (r.isAI) {
         const aiIn = this.getAIInput(r, dt);
-        stepRacerPhysics(r, aiIn, dt, this.raceTime);
+        const aiRes = stepRacerPhysics(r, aiIn, dt, this.raceTime);
+        if (aiRes.respawnedNow) {
+          const rp = this.racerWorldPos(r, 0, 0, 0.75);
+          this.spawnBurst(rp, 0x38bdf8, 12);
+          this.spawnShockwave(rp, 0x38bdf8, 4.2, 0.36);
+          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'respawn', racerId: r.id, isPlayer: false, s: r.s, lat: r.lat, color: 0x38bdf8 });
+        }
       } else {
         // Remote multiplayer player smooth interpolation
         const target = this.remoteStateMap.get(r.id);
@@ -2140,6 +4007,7 @@ export class GameEngine {
           r.speed += (target.speed - r.speed) * blend;
           r.steer += (target.steer - r.steer) * blend;
           r.headingOffset += (target.headingOffset - r.headingOffset) * blend;
+          r.crash = target.crash && Object.hasOwn(CRASH_PROFILES, target.crash.kind) ? target.crash : null;
           r.spinTimer = target.spinTimer;
           r.boostTimer = target.boostTimer;
           r.shieldTimer = target.shieldTimer;
@@ -2150,7 +4018,7 @@ export class GameEngine {
       }
 
       // Check boost pads
-      if (r.isPlayer || r.isAI) {
+      if (!r.crash && (r.isPlayer || r.isAI)) {
         for (const pad of BOOST_PADS) {
           if (
             Math.abs(r.s - pad.s) < pad.length * 0.5 &&
@@ -2160,10 +4028,20 @@ export class GameEngine {
             r.boostTimer = 1.65;
             r.boostPower = 15;
             r.speed = Math.max(r.speed + 10, 48);
+            this.replayRecorder.recordEvent({
+              t: this.raceTime,
+              kind: 'boost',
+              racerId: r.id,
+              isPlayer: r.isPlayer,
+              s: r.s,
+              lat: r.lat,
+              color: 0x38bdf8,
+            });
             if (r.isPlayer) {
               this.audio.playBoost();
               this.trauma = Math.min(1, this.trauma + 0.18);
               this.showBanner('SPEED BOOST!', 'boost', 0.8);
+              this.triggerVoice(r, 'boost');
             }
           }
         }
@@ -2173,24 +4051,35 @@ export class GameEngine {
           const handle = this.world.crates[def.index];
           if (!handle || handle.respawnAt > this.raceTime || !handle.group.visible) continue;
           if (Math.abs(r.s - def.s) < 2.35 && Math.abs(r.lat - def.lat) < 2.25) {
-            handle.respawnAt = this.raceTime + 7.5;
-            handle.group.visible = false;
+            handle.respawnAt = this.raceTime + RACE_TUNING.pickupRespawn;
+            // Presentation contracts over 180ms; respawnAt immediately blocks collection.
             handle.beacon.visible = false;
+            let pickupHex = 0xfef08a;
             if (!r.heldWeapon) {
               const pick = WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
               r.heldWeapon = pick;
+              pickupHex = new THREE.Color(getWeapon(pick).color).getHex();
               if (r.isPlayer) {
-                const wDef = getWeapon(pick);
                 this.audio.playPickup();
                 this.pickupRevealWeapon = pick;
-                this.pickupRevealTimer = 2.6;
-                this.showBanner(`${wDef.name.toUpperCase()} READY`, 'info', 1.2);
+                this.pickupRevealTimer = RACE_TUNING.pickupReveal;
+
                 const burstPos = roadToWorld(def.s, def.lat, 1.15);
-                this.spawnBurst(burstPos, new THREE.Color(wDef.color).getHex(), 14);
+                this.spawnBurst(burstPos, pickupHex, 14);
                 this.spawnBurst(burstPos, 0xfef08a, 8);
                 this.emitHud();
               }
             }
+            this.replayRecorder.recordEvent({
+              t: this.raceTime,
+              kind: 'pickup',
+              crateIndex: def.index,
+              racerId: r.id,
+              isPlayer: r.isPlayer,
+              s: def.s,
+              lat: def.lat,
+              color: pickupHex,
+            });
             if (this.isMultiplayer && r.isPlayer) {
               this.callbacks.onEmitPickup?.(def.index);
             }
@@ -2218,54 +4107,98 @@ export class GameEngine {
             }
 
             this.obstacleCooldowns.set(cdKey, this.raceTime + 1.25);
-            const hitPos = roadToWorld(r.s, r.lat, 0.85);
+            const hitPos = this.racerWorldPos(r, 0, 0, 0.85);
 
             if (def.kind === 'blackIce') {
-              const out = applyHitToRacer(r, 0.62);
+              const out = applyHitToRacer(r, 0.62, def.kind);
               if (out === 'hit') {
-                this.spawnBurst(hitPos, 0x7dd3fc, 16);
-                this.spawnSmokePuff(hitPos, 1.5, 2, 0xe0f2fe);
+                this.recordCombatBroadcast({ victim: r, source: def.kind, verb: formatImpactVerb(def.kind, out), tone: 'hazard' });
+                this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'impact', impactKind: def.kind, victimId: r.id, s: r.s, lat: r.lat, color: 0x7dd3fc });
+                this.spawnBurst(hitPos, 0x7dd3fc, 18);
+                this.spawnSmokePuff(hitPos, 1.7, 3, 0xe0f2fe);
+                this.spawnShockwave(hitPos, 0x7dd3fc, 4.4, 0.4);
+                this.audio.playImpact('blackIce', r.isPlayer ? undefined : hitPos);
                 if (r.isPlayer) {
-                  this.trauma = Math.min(1, this.trauma + 0.3);
-                  this.audio.playImpact('ice');
-                  this.showBanner('BLACK ICE SLIP!', 'warn', 1.0);
+                  this.trauma = Math.min(1, this.trauma + 0.34);
+                  this.showBanner(CRASH_PROFILES.blackIce.bannerText, 'warn', 1.1);
                 }
+                this.triggerVoice(r, 'hit');
               }
-            } else if (def.kind === 'laserGate' || def.kind === 'cyberPylon') {
-              const out = applyHitToRacer(r, def.kind === 'laserGate' ? 0.72 : 0.48);
+            } else if (def.kind === 'laserGate' || def.kind === 'cyberPylon' || def.kind === 'skyMine') {
+              const out = applyHitToRacer(r, def.kind === 'laserGate' ? 0.72 : 0.54, def.kind);
               if (out === 'hit') {
-                this.spawnBurst(hitPos, def.kind === 'laserGate' ? 0xf43f8e : 0x22d3ee, 20);
-                this.spawnShockwave(hitPos, 0xf43f8e, 5.2, 0.42);
-                if (r.isPlayer) {
-                  this.trauma = Math.min(1, this.trauma + 0.45);
-                  this.audio.playImpact('shock');
-                  this.showBanner(def.kind === 'laserGate' ? 'LASER BARRIER!' : 'PYLON HIT!', 'hit', 1.0);
+                this.recordCombatBroadcast({ victim: r, source: def.kind, verb: formatImpactVerb(def.kind, out), tone: 'hazard' });
+                const prof = CRASH_PROFILES[def.kind];
+                this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'impact', impactKind: def.kind, victimId: r.id, s: r.s, lat: r.lat, color: prof.fxHex });
+                this.spawnBurst(hitPos, prof.fxHex, 20);
+                this.spawnBurst(hitPos, prof.fxSecondaryHex, 8);
+                if (def.kind === 'laserGate' || def.kind === 'skyMine') {
+                  r.empFlashTimer = 0.68;
+                  this.spawnElectricArc(hitPos, prof.fxHex, 5.8, 0.45);
+                } else {
+                  this.spawnShockwave(hitPos, prof.fxHex, 4.2, 0.44);
                 }
+                this.audio.playImpact(def.kind, r.isPlayer ? undefined : hitPos);
+                if (r.isPlayer) {
+                  this.trauma = Math.min(1, this.trauma + (def.kind === 'laserGate' ? 0.48 : 0.4));
+                  this.showBanner(prof.bannerText, prof.bannerTone, 1.1);
+                }
+                this.triggerVoice(r, 'hit');
+              }
+            } else if (def.kind === 'gustRing' || def.kind === 'dustDevil') {
+              const out = applyHitToRacer(r, 0.68, def.kind);
+              if (out === 'hit') {
+                this.recordCombatBroadcast({ victim: r, source: def.kind, verb: formatImpactVerb(def.kind, out), tone: 'hazard' });
+                const prof = CRASH_PROFILES[def.kind];
+                this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'impact', impactKind: def.kind, victimId: r.id, s: r.s, lat: r.lat, color: prof.fxHex });
+                this.spawnBurst(hitPos, prof.fxHex, 20);
+                this.spawnBurst(hitPos, prof.fxSecondaryHex, 10);
+                this.spawnShockwave(hitPos, prof.fxHex, 5.4, 0.44);
+                this.audio.playImpact(def.kind, r.isPlayer ? undefined : hitPos);
+                if (r.isPlayer) {
+                  this.trauma = Math.min(1, this.trauma + 0.44);
+                  this.showBanner(prof.bannerText, prof.bannerTone, 1.1);
+                }
+                this.triggerVoice(r, 'hit');
               }
             } else if (def.kind === 'lavaGeyser') {
-              const out = applyHitToRacer(r, 0.78);
+              const out = applyHitToRacer(r, 0.78, def.kind);
               if (out === 'hit') {
-                this.spawnBlast(hitPos, 4.6, 0.48, 0xff7b1a);
-                this.spawnSmokePuff(hitPos, 2.0, 3, 0x451205);
-                this.spawnBurst(hitPos, 0xfacc15, 18);
+                this.recordCombatBroadcast({ victim: r, source: def.kind, verb: formatImpactVerb(def.kind, out), tone: 'hazard' });
+                this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'impact', impactKind: def.kind, victimId: r.id, s: r.s, lat: r.lat, color: 0xf97316 });
+                this.spawnBlast(hitPos, 4.8, 0.5, 0xff7b1a);
+                this.spawnSmokePuff(hitPos, 2.2, 4, 0x451205);
+                this.spawnBurst(hitPos, 0xfacc15, 20);
+                this.spawnShockwave(hitPos, 0xf97316, 6.4, 0.5);
+                this.audio.playImpact('lavaGeyser', r.isPlayer ? undefined : hitPos);
                 if (r.isPlayer) {
-                  this.trauma = Math.min(1, this.trauma + 0.55);
-                  this.audio.playImpact('rocket');
-                  this.showBanner('MAGMA GEYSER!', 'hit', 1.1);
+                  this.trauma = Math.min(1, this.trauma + 0.58);
+                  this.showBanner(CRASH_PROFILES.lavaGeyser.bannerText, 'hit', 1.2);
                 }
+                this.triggerVoice(r, 'hit');
               }
             } else {
               // volcanoRock or iceBoulder — solid physical deflection & speed scrub
+              if (applyHitToRacer(r, 0.7, def.kind) !== 'hit') continue;
+              this.recordCombatBroadcast({ victim: r, source: def.kind, verb: formatImpactVerb(def.kind, 'hit'), tone: 'hazard' });
               const pushSign = r.lat >= activeLat ? 1 : -1;
               r.lat = Math.max(-WALL_HALF_WIDTH + 0.4, Math.min(WALL_HALF_WIDTH - 0.4, r.lat + pushSign * 1.45));
-              r.speed = Math.max(12, r.speed * 0.68);
-              const burstHex = def.kind === 'iceBoulder' ? 0xbae6fd : 0xf97316;
-              this.spawnBurst(hitPos, burstHex, 14);
-              if (r.isPlayer) {
-                this.trauma = Math.min(1, this.trauma + 0.34);
-                this.audio.playWallBump();
-                this.showBanner(def.kind === 'iceBoulder' ? 'GLACIER IMPACT!' : 'BASALT ROCK!', 'warn', 0.9);
+              const prof = CRASH_PROFILES[def.kind];
+              this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'impact', impactKind: def.kind, victimId: r.id, s: r.s, lat: r.lat, color: prof.fxHex });
+              this.spawnBurst(hitPos, prof.fxHex, 18);
+              this.spawnBurst(hitPos, prof.fxSecondaryHex, 8);
+              this.spawnShockwave(hitPos, prof.fxHex, 4.2, 0.38);
+              if (def.kind === 'iceBoulder') {
+                this.spawnSmokePuff(hitPos, 1.4, 2, 0xe0f2fe);
+              } else {
+                this.spawnSmokePuff(hitPos, 1.5, 2, 0x44403c);
               }
+              this.audio.playImpact(def.kind, r.isPlayer ? undefined : hitPos);
+              if (r.isPlayer) {
+                this.trauma = Math.min(1, this.trauma + 0.38);
+                this.showBanner(prof.bannerText, prof.bannerTone, 1.0);
+              }
+              this.triggerVoice(r, 'hit');
             }
           }
         }
@@ -2274,49 +4207,215 @@ export class GameEngine {
 
     // Kart-to-kart collisions
     const bumped = resolveKartCollisions(this.racers);
-    bumped.forEach(({ a, b }) => {
-      if (a.isPlayer || b.isPlayer) {
+    bumped.forEach(({ a, b, ramAttacker, ramVictim }) => {
+      if (ramAttacker && ramVictim) {
+        this.recordCombatBroadcast({
+          attacker: ramAttacker,
+          victim: ramVictim,
+          source: 'ramPlow',
+          verb: formatImpactVerb('ramPlow', 'hit'),
+          tone: 'hit',
+        });
+        this.replayRecorder.recordEvent({
+          t: this.raceTime,
+          kind: 'impact',
+          impactKind: 'ramPlow',
+          ownerId: ramAttacker.id,
+          victimId: ramVictim.id,
+          s: ramVictim.s,
+          lat: ramVictim.lat,
+          color: CRASH_PROFILES.ramPlow.fxHex,
+        });
+        const hitPos = roadToWorld(ramVictim.s, ramVictim.lat, 1.0);
+        this.spawnBurst(hitPos, CRASH_PROFILES.ramPlow.fxHex, 24);
+        this.spawnShockwave(hitPos, CRASH_PROFILES.ramPlow.fxHex, 6.8, 0.5);
+        this.audio.playImpact('ramPlow', ramVictim.isPlayer ? undefined : hitPos);
+        if (ramAttacker.isPlayer) this.showBanner('WEDGE CATAPULT!', 'boost', 1.15);
+        if (ramVictim.isPlayer) {
+          this.trauma = Math.min(1, this.trauma + 0.68);
+          this.hitstopTimer = 0.045;
+          this.showBanner(CRASH_PROFILES.ramPlow.bannerText, 'hit', 1.25);
+        }
+        this.triggerVoice(ramAttacker, 'taunt');
+        this.triggerVoice(ramVictim, 'hit');
+      } else if (a.isPlayer || b.isPlayer) {
         this.trauma = Math.min(1, this.trauma + 0.16);
         this.audio.playWallBump();
+        this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'wall', racerId: a.isPlayer ? a.id : b.id, isPlayer: true, s: (a.s + b.s) * 0.5, lat: (a.lat + b.lat) * 0.5, color: 0xe2e8f0 });
       }
     });
 
-    // Active Supersonic Homing Rockets (hunts 1st place, flips karts in its path, detonates on leader)
+    // Continuous Death Race contraption fire (Twin Vulcan gatling & Scorch Napalm fire drops)
+    for (const r of this.racers) {
+      if (!r.isPlayer && !r.isAI) continue;
+      if (r.gatlingTimer > 0 && !r.crash) {
+        r.gatlingFireAccum -= dt;
+        if (r.gatlingFireAccum <= 0) {
+          r.gatlingFireAccum = 0.16;
+          const mPos = roadToWorld(r.s + 2.4, r.lat, 0.68);
+          this.spawnSmokePuff(mPos, .32, 1, 0xbcb4a4);
+          let victim: RacerEntity | null = null;
+          for (const o of this.racers) {
+            if (o === r || o.finished || o.s <= r.s + 2 || o.s - r.s > 38 || Math.abs(o.lat - r.lat) > 2.2) continue;
+            if (!victim || o.s < victim.s) victim = o;
+          }
+          if (victim) {
+            this.resolveCombatHit(r, victim, 'gatling', `gat-${r.id}-${Math.floor(this.raceTime * 1000)}`, 0.7);
+          }
+        }
+      }
+      if (r.napalmTimer > 0 && !r.crash) {
+        r.napalmDropAccum -= dt;
+        if (r.napalmDropAccum <= 0) {
+          r.napalmDropAccum = 0.55;
+          const evId = `nap-${r.id}-${Math.floor(this.raceTime * 1000)}`;
+          this.spawnNapalmPatch(evId, r.id, r.s - 3.8, r.lat);
+          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'napalm', eventId: evId, ownerId: r.id, s: r.s - 3.8, lat: r.lat, color: 0xf97316 });
+          if (this.isMultiplayer && r.isPlayer) {
+            this.callbacks.onEmitEvent?.({ eventId: evId, kind: 'napalm', ownerId: r.id, s: r.s - 3.8, lat: r.lat });
+          }
+        }
+      }
+    }
+
+    // Active Ricochet Sawblades
+    for (let i = this.sawblades.length - 1; i >= 0; i--) {
+      const sb = this.sawblades[i];
+      const prevS = sb.s;
+      sb.ttl -= dt;
+      sb.s += sb.speed * dt;
+      sb.lat += sb.latVel * dt;
+      if (Math.abs(sb.lat) >= WALL_HALF_WIDTH) {
+        sb.lat = Math.sign(sb.lat) * WALL_HALF_WIDTH;
+        sb.latVel *= -1;
+        this.spawnBurst(roadToWorld(sb.s, sb.lat, 0.5), 0xfacc15, 10);
+      }
+      const pos = roadToWorld(sb.s, sb.lat, 0.45);
+      sb.mesh.position.set(pos.x, pos.y, pos.z);
+      sb.mesh.rotation.y += dt * 26;
+      if (Math.random() < 0.45) this.spawnBurst(pos, 0xfef08a, 1);
+
+      let remove = sb.ttl <= 0 || sb.s >= 4380;
+      for (const r of this.racers) {
+        if (r.id === sb.ownerId) continue;
+        if (r.s < prevS - 2.2 || r.s > sb.s + 2.4) continue;
+        if (Math.abs(r.lat - sb.lat) > 2.25) continue;
+        const owner = this.racers.find((o) => o.id === sb.ownerId);
+        if (this.resolveCombatHit(owner, r, 'sawblade', sb.eventId, 0.8)) {
+          remove = true;
+          break;
+        }
+      }
+      if (remove) {
+        this.scene.remove(sb.mesh);
+        disposeObject3D(sb.mesh);
+        this.sawblades.splice(i, 1);
+      }
+    }
+
+    // Active Shockwave Mortars
+    for (let i = this.mortars.length - 1; i >= 0; i--) {
+      const mt = this.mortars[i];
+      mt.age += dt;
+      const u = Math.min(1, mt.age / mt.flightDuration);
+      const currS = mt.startS + (mt.targetS - mt.startS) * u;
+      const currLat = mt.startLat + (mt.targetLat - mt.startLat) * u;
+      const arcY = 0.6 + Math.sin(u * Math.PI) * 7.5;
+      const shellPos = roadToWorld(currS, currLat, arcY);
+      mt.shellMesh.position.set(shellPos.x, shellPos.y, shellPos.z);
+      const tangent = sampleTrack(currS).tangent;
+      _vecA.set(tangent.x, tangent.y + Math.cos(u * Math.PI) * 7.5 * Math.PI / (mt.targetS - mt.startS), tangent.z);
+      mt.shellMesh.quaternion.setFromUnitVectors(_vecB.set(0, 1, 0), _vecA.normalize());
+      if (Math.floor(mt.age * 32) !== Math.floor((mt.age - dt) * 32)) this.spawnSmokePuff(shellPos, .36, 1, 0x74716c);
+      mt.reticleMesh.scale.setScalar(0.85 + Math.sin(mt.age * 16) * 0.14);
+      if (u >= 1) {
+        const blastPos = roadToWorld(mt.targetS, mt.targetLat, 0.65);
+        this.spawnBlast(blastPos, 6.4, 0.55, 0xffb350);
+        this.spawnSmokePuff(blastPos, 2.5, 5, 0x504942);
+        this.spawnShockwave(blastPos, 0x10b981, 10.5, 0.55);
+        this.spawnBurst(blastPos, 0xfef08a, 24);
+        const owner = this.racers.find((o) => o.id === mt.ownerId);
+        this.audio.playImpact('mortar', owner?.isPlayer ? undefined : blastPos);
+        for (const r of this.racers) {
+          if (r.id === mt.ownerId) continue;
+          if (Math.hypot(r.s - mt.targetS, r.lat - mt.targetLat) <= 6.2) {
+            this.resolveCombatHit(owner, r, 'mortar', `${mt.eventId}-${r.id}`, 0.88);
+          }
+        }
+        this.scene.remove(mt.shellMesh);
+        this.scene.remove(mt.reticleMesh);
+        mt.shellMesh.geometry.dispose();
+        (mt.shellMesh.material as THREE.Material).dispose();
+        mt.reticleMesh.geometry.dispose();
+        (mt.reticleMesh.material as THREE.Material).dispose();
+        this.mortars.splice(i, 1);
+      }
+    }
+
+    // Active Winch Harpoon Cables
+    for (let i = this.harpoons.length - 1; i >= 0; i--) {
+      const hp = this.harpoons[i];
+      hp.ttl -= dt;
+      const owner = this.racers.find((r) => r.id === hp.ownerId);
+      const target = this.racers.find((r) => r.id === hp.targetId);
+      if (hp.ttl <= 0 || !owner || !target) {
+        this.scene.remove(hp.mesh);
+        hp.mesh.geometry.dispose();
+        (hp.mesh.material as THREE.Material).dispose();
+        this.harpoons.splice(i, 1);
+      } else {
+        const p1 = this.racerWorldPos(owner, 0, 0, 0.65);
+        const p2 = this.racerWorldPos(target, 0, 0, 0.65);
+        _vecA.set(p1.x, p1.y, p1.z);
+        _vecB.set(p2.x, p2.y, p2.z);
+        const dist = Math.max(0.2, _vecA.distanceTo(_vecB));
+        hp.mesh.position.copy(_vecA).lerp(_vecB, 0.5);
+        hp.mesh.scale.set(1, 1, dist);
+        hp.mesh.lookAt(_vecB);
+      }
+    }
+
+    // Active Supersonic Top-Attack Homing Rockets (twin salvo: climbs skyward & dives onto 1st & 2nd)
     for (let i = this.rockets.length - 1; i >= 0; i--) {
       const rk = this.rockets[i];
       const prevS = rk.s;
+      const prevPos = { x: rk.mesh.position.x, y: rk.mesh.position.y, z: rk.mesh.position.z };
       rk.ttl -= dt;
-      rk.s += rk.speed * dt;
 
       // Re-acquire leader if current target finished or passed
-      let target = rk.targetId ? this.racers.find((r) => r.id === rk.targetId && !r.finished) : null;
+      let target = rk.targetId ? this.racers.find((r) => r.id === rk.targetId && !r.finished && r.phaseTimer <= 0) : null;
       if (!target || target.s < prevS - 2) {
-        const nextLeader = pickRocketTarget(prevS, rk.ownerId, this.racers);
-        if (nextLeader) {
-          target = nextLeader;
-          rk.targetId = nextLeader.id;
-        }
+        const [t1] = pickRocketTargets(prevS, rk.ownerId, this.racers);
+        target = t1;
+        rk.targetId = target?.id ?? null;
       }
 
-      if (target && target.s > prevS - 2) {
-        rk.lat += (target.lat - rk.lat) * (1 - Math.exp(-12 * dt));
-        rk.lat = Math.max(-WALL_HALF_WIDTH, Math.min(WALL_HALF_WIDTH, rk.lat));
-      }
+      const hoverTargetY = 0.95 + (target ? this.getKartHoverHeight(target, this.raceTime) : this.isAirMap() ? 0.9 : 0);
+      const step = stepLoftedRocketFlight({
+        age: rk.age,
+        s: rk.s,
+        lat: rk.lat,
+        y: rk.y,
+        startY: rk.startY,
+        targetY: hoverTargetY,
+        cruiseAlt: rk.cruiseAlt,
+        cruiseSpeed: rk.speed,
+        targetS: target && target.s > prevS - 2 ? target.s : null,
+        targetLat: target && target.s > prevS - 2 ? target.lat : null,
+        dt,
+        wallHalfWidth: WALL_HALF_WIDTH,
+      });
+      rk.age = step.age;
+      rk.s = step.s;
+      rk.lat = step.lat;
+      rk.y = step.y;
+      rk.pitchAngle = step.pitchAngle;
 
-      const pos = roadToWorld(rk.s, rk.lat, 0.95);
-      const sp = sampleTrack(rk.s);
+      const pos = roadToWorld(rk.s, rk.lat, rk.y);
       rk.mesh.position.set(pos.x, pos.y, pos.z);
-      _mat4.makeBasis(
-        _vecA.set(sp.right.x, sp.right.y, sp.right.z),
-        _vecB.set(sp.up.x, sp.up.y, sp.up.z),
-        _vecC.set(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
-      );
-      rk.mesh.quaternion.setFromRotationMatrix(_mat4);
+      this.orientRocketAlongFlight(rk, prevPos, pos, dt);
 
-      // Thick supersonic billowing smoke & glowing ember trail
-      const trailPos = roadToWorld(rk.s - 1.4, rk.lat, 0.92);
-      this.spawnSmokePuff(trailPos, 1.05, 1, 0xdbe2ea);
-      this.spawnBurst(trailPos, 0xf97316, 1);
+      this.stepRocketVisualTrail(rk, prevS, dt);
 
       let exploded = rk.ttl <= 0 || rk.s >= 4380;
       const minSweep = prevS - 2.6;
@@ -2324,13 +4423,14 @@ export class GameEngine {
 
       for (const r of this.racers) {
         if (r.id === rk.ownerId) continue;
-        // Swept longitudinal segment check prevents tunneling at 148 m/s
+        // Skip traffic overhead while cruising high in the sky; dive into target near kart altitude
+        if (rk.y > hoverTargetY + 3.2 && !(rk.targetId === r.id && Math.abs(r.s - rk.s) <= 3.5)) continue;
         if (r.s < minSweep || r.s > maxSweep) continue;
         const isTarget = rk.targetId !== null && r.id === rk.targetId;
         const latHitDist = isTarget ? 3.2 : 2.9;
         if (Math.abs(r.lat - rk.lat) > latHitDist) continue;
 
-        const rPos = roadToWorld(r.s, r.lat, 1.0);
+        const rPos = this.racerWorldPos(r, 0, 0, 1.0);
         if (isTarget || rk.targetId === null) {
           // Final detonation on 1st-place / top-ranked rival!
           exploded = true;
@@ -2347,12 +4447,31 @@ export class GameEngine {
             }
           } else {
             const out = applyRocketFlip(r, true);
+            const owner = this.racers.find((o) => o.id === rk.ownerId);
+            this.replayRecorder.recordEvent({
+              t: this.raceTime,
+              kind: 'impact',
+              impactKind: 'rocket',
+              eventId: rk.eventId,
+              ownerId: rk.ownerId,
+              victimId: r.id,
+              s: r.s,
+              lat: r.lat,
+              color: 0xef4444,
+              blocked: out !== 'hit',
+              intermediate: false,
+            });
+            this.recordCombatBroadcast({
+              id: `${rk.eventId}-lead-${r.id}`,
+              attacker: owner,
+              victim: r,
+              source: 'rocket',
+              verb: formatImpactVerb('rocket', out),
+              tone: out === 'hit' ? 'hit' : 'blocked',
+            });
             if (out === 'hit') {
-              const owner = this.racers.find((o) => o.id === rk.ownerId);
               if (owner) owner.hitsLanded++;
-              if (r.isPlayer || rk.ownerId === this.playerId) {
-                this.audio.playImpact('rocket');
-              }
+              this.audio.playImpact('rocket', r.isPlayer ? undefined : rPos);
               if (owner?.isPlayer) {
                 this.showBanner('1ST PLACE BLASTED!', 'boost', 1.3);
               }
@@ -2361,6 +4480,8 @@ export class GameEngine {
                 this.hitstopTimer = 0.05;
                 this.showBanner('FLIPPED BY ROCKET!', 'hit', 1.35);
               }
+              this.triggerVoice(owner, 'taunt');
+              this.triggerVoice(r, 'hit');
             }
           }
           break;
@@ -2378,29 +4499,52 @@ export class GameEngine {
             }
           } else {
             const out = applyRocketFlip(r, false);
+            const owner = this.racers.find((o) => o.id === rk.ownerId);
+            this.replayRecorder.recordEvent({
+              t: this.raceTime,
+              kind: 'impact',
+              impactKind: 'rocket',
+              eventId: rk.eventId,
+              ownerId: rk.ownerId,
+              victimId: r.id,
+              s: r.s,
+              lat: r.lat,
+              color: 0xf97316,
+              blocked: out !== 'hit',
+              intermediate: true,
+            });
+            this.recordCombatBroadcast({
+              id: `${rk.eventId}-path-${r.id}`,
+              attacker: owner,
+              victim: r,
+              source: 'rocket',
+              verb: formatImpactVerb('rocket', out),
+              tone: out === 'hit' ? 'hit' : 'blocked',
+            });
             if (out === 'hit') {
-              const owner = this.racers.find((o) => o.id === rk.ownerId);
               if (owner) owner.hitsLanded++;
-              if (r.isPlayer || rk.ownerId === this.playerId) {
-                this.audio.playImpact('rocket');
-              }
+              this.audio.playImpact('rocket', r.isPlayer ? undefined : rPos);
               if (r.isPlayer) {
                 this.trauma = Math.min(1, this.trauma + 0.56);
                 this.hitstopTimer = 0.035;
                 this.showBanner('FLIPPED!', 'hit', 1.15);
               }
+              this.triggerVoice(owner, 'taunt');
+              this.triggerVoice(r, 'hit');
             }
           }
         }
       }
       if (exploded) {
+        this.audio.stopMissileScreech(rk.eventId);
         this.scene.remove(rk.mesh);
+        disposeObject3D(rk.mesh);
         this.rockets.splice(i, 1);
       }
     }
 
-    // Active Road Traps (Oil Slicks, Cryo Ice Patches, Plasma Mines)
-    for (let i = this.oils.length - 1; i >= 0; i--) {
+      // Active Road Traps (Oil Slicks, Cryo Ice Patches, Plasma Mines, Caltrops, Napalm)
+      for (let i = this.oils.length - 1; i >= 0; i--) {
       const ol = this.oils[i];
       ol.ttl -= dt;
       ol.age += dt;
@@ -2429,31 +4573,51 @@ export class GameEngine {
               remove = true;
             }
           } else {
-            const dur = ol.kind === 'mine' ? 0.85 : ol.kind === 'ice' ? 0.7 : 0.76;
-            const out = applyHitToRacer(r, dur);
+            const dur = ol.kind === 'mine' || ol.kind === 'napalm' ? 0.85 : ol.kind === 'ice' ? 0.7 : 0.76;
+            const out = applyHitToRacer(r, dur, ol.kind);
+            const owner = this.racers.find((o) => o.id === ol.ownerId);
+            const trapFx = CRASH_PROFILES[ol.kind]?.fxHex ?? 0xef4444;
+            this.replayRecorder.recordEvent({
+              t: this.raceTime,
+              kind: 'impact',
+              impactKind: ol.kind,
+              eventId: ol.eventId,
+              ownerId: ol.ownerId,
+              victimId: r.id,
+              s: ol.s,
+              lat: ol.lat,
+              color: trapFx,
+              blocked: out !== 'hit',
+            });
+            this.recordCombatBroadcast({
+              id: `${ol.eventId}-hit-${r.id}`,
+              attacker: owner,
+              victim: r,
+              source: ol.kind,
+              verb: formatImpactVerb(ol.kind, out),
+              tone: out === 'hit' ? 'hit' : 'blocked',
+            });
             if (out === 'hit') {
-              const owner = this.racers.find((o) => o.id === ol.ownerId);
               if (owner) owner.hitsLanded++;
-              const burstHex = ol.kind === 'mine' ? 0xfb7185 : ol.kind === 'ice' ? 0x67e8f9 : 0xa855f7;
+              const profile = CRASH_PROFILES[ol.kind] ?? CRASH_PROFILES.shock;
               const trapPos = roadToWorld(ol.s, ol.lat, 0.6);
-              this.spawnBurst(trapPos, burstHex, 20);
-              this.spawnShockwave(trapPos, burstHex, ol.kind === 'mine' ? 7.5 : 4.8, 0.48);
-              if (ol.kind === 'mine') {
-                this.spawnBlast(trapPos, 5.4, 0.54, 0xff6b81);
+              this.spawnBurst(trapPos, profile.fxHex, 20);
+              this.spawnShockwave(trapPos, profile.fxHex, ol.kind === 'mine' || ol.kind === 'napalm' ? 7.5 : 4.8, 0.48);
+              if (ol.kind === 'mine' || ol.kind === 'napalm') {
+                this.spawnBlast(trapPos, 5.4, 0.54, ol.kind === 'napalm' ? 0xff7b1a : 0xff6b81);
                 this.spawnSmokePuff(trapPos, 2.0, 4, 0x334155);
-              } else if (ol.kind === 'oil') {
+              } else if (ol.kind === 'oil' || ol.kind === 'caltrop') {
                 this.spawnSmokePuff(trapPos, 1.5, 2, 0x2e1065);
               } else {
                 this.spawnSmokePuff(trapPos, 1.65, 2, 0xe0f2fe);
               }
-              if (r.isPlayer || owner?.isPlayer) {
-                this.audio.playImpact(ol.kind);
-              }
+              this.audio.playImpact(ol.kind, r.isPlayer ? undefined : trapPos);
               if (r.isPlayer) {
-                this.trauma = Math.min(1, this.trauma + (ol.kind === 'mine' ? 0.62 : 0.45));
-                const msg = ol.kind === 'mine' ? 'MINE BLAST!' : ol.kind === 'ice' ? 'FROZEN!' : 'OIL SPIN!';
-                this.showBanner(msg, 'hit', 1.15);
+                this.trauma = Math.min(1, this.trauma + (ol.kind === 'mine' || ol.kind === 'napalm' ? 0.62 : 0.45));
+                this.showBanner(profile.bannerText, 'hit', 1.15);
               }
+              this.triggerVoice(owner, 'taunt');
+              this.triggerVoice(r, 'hit');
             }
             remove = true;
           }
@@ -2470,24 +4634,55 @@ export class GameEngine {
     computeRanks(this.racers);
     this.replayRecorder.recordFrame(this.raceTime, this.racers);
 
-    // Engine audio feedback for player
+    // Engine audio & overtake voice feedback for player
     const player = this.racers.find((r) => r.isPlayer);
     if (player) {
+      if (this.raceTime > 2.5 && player.rank < this.prevPlayerRank && player.speed > 26) {
+        this.triggerVoice(player, 'overtake');
+      }
+      this.prevPlayerRank = player.rank;
       this.audio.updateEngine(
         Math.min(1.15, player.speed / 58),
-        player.boostTimer > 0 || player.overdriveTimer > 0,
+        player.boostTimer > 0 || player.napalmTimer > 0 || player.ramPlowTimer > 0,
         this.mode === 'playing',
         this.getPlayerInput().brake,
       );
 
-      // Move directional shadow frustum with player kart
+      // Update nearest-rival 3D spatialized engine buzz
+      let nearestRival: RacerEntity | null = null;
+      let nearestDist = 42;
+      for (const other of this.racers) {
+        if (other.isPlayer) continue;
+        const dist = Math.hypot(other.s - player.s, other.lat - player.lat);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestRival = other;
+        }
+      }
+      if (nearestRival && this.mode === 'playing') {
+        const rivalPos = roadToWorld(nearestRival.s, nearestRival.lat, 0.5);
+        this.audio.updateRivalEngine(
+          Math.min(1.15, nearestRival.speed / 58),
+          nearestRival.boostTimer > 0 || nearestRival.napalmTimer > 0 || nearestRival.ramPlowTimer > 0,
+          true,
+          rivalPos,
+        );
+      } else {
+        this.audio.updateRivalEngine(0, false, false);
+      }
+
+      // Move stabilized directional shadow frustum ahead of player kart inside the focus sphere
+      const shadowSp = sampleTrack(player.s + 12);
+      const texelGrid = 0.25;
+      const sx = Math.round(shadowSp.pos.x / texelGrid) * texelGrid;
+      const sy = Math.round(shadowSp.pos.y / texelGrid) * texelGrid;
+      const sz = Math.round(shadowSp.pos.z / texelGrid) * texelGrid;
       this.dirLight.position.set(
-        this.world.skySunDir.x * 160 + (sampleTrack(player.s).pos.x),
-        this.world.skySunDir.y * 160 + (sampleTrack(player.s).pos.y),
-        this.world.skySunDir.z * 160 + (sampleTrack(player.s).pos.z),
+        this.world.skySunDir.x * 160 + sx,
+        this.world.skySunDir.y * 160 + sy,
+        this.world.skySunDir.z * 160 + sz,
       );
-      const sp = sampleTrack(player.s);
-      this.dirLight.target.position.set(sp.pos.x, sp.pos.y, sp.pos.z);
+      this.dirLight.target.position.set(sx, sy, sz);
       this.dirLight.target.updateMatrixWorld();
 
       // Emit multiplayer state at ~15Hz
@@ -2502,6 +4697,7 @@ export class GameEngine {
             speed: player.speed,
             steer: player.steer,
             headingOffset: player.headingOffset,
+            crash: player.crash,
             spinTimer: player.spinTimer,
             boostTimer: player.boostTimer,
             shieldTimer: player.shieldTimer,
@@ -2516,7 +4712,7 @@ export class GameEngine {
   }
 
   private syncRacerTransforms(dt: number): void {
-    const now = performance.now() * 0.001;
+    const now = this.mode === 'replay' ? this.replayTime : this.raceTime;
     this.racers.forEach((r) => {
       const rig = this.rigs.get(r.id);
       if (!rig) return;
@@ -2534,40 +4730,98 @@ export class GameEngine {
 
       // Spin-out animation, airborne rocket flip, or dynamic 3D chassis roll, pitch, slip yaw & suspension heave
       const spinYaw = r.spinTimer > 0 ? r.spinTimer * Math.PI * 5 : 0;
-      const roadHeave = Math.sin(r.distanceTraveled * 0.85 + r.slotIndex * 1.7) * Math.min(0.022, r.speed * 0.0005);
-      if (r.flipTimer > 0) {
+      const roadHeave = this.comfort.reducedMotion ? 0 : Math.sin(r.distanceTraveled * 0.85 + r.slotIndex * 1.7) * Math.min(0.009, r.speed * 0.0002);
+      let crashEmissiveHex = 0x000000;
+      let crashEmissiveIntensity = 0;
+
+      const airborne = this.isAirMap();
+      const hoverHeight = airborne && !r.crash && r.flipTimer <= 0
+        ? (this.comfort.reducedMotion ? 0.88 : 0.9 + Math.sin(now * 3.4 + r.slotIndex * 1.35) * 0.14)
+        : 0;
+
+      if (r.crash) {
+        const direction = r.lat > 0 ? -1 : 1;
+        const pose = computeCrashPose(r.crash.kind, r.crash.age, direction, this.comfort.reducedMotion);
+        rig.bodyGroup.position.set(pose.kartPos.x, pose.kartPos.y, pose.kartPos.z);
+        rig.bodyGroup.rotation.set(pose.kartRot.x, pose.kartRot.y, pose.kartRot.z);
+        if (rig.driverGroup.parent !== rig.root) rig.root.add(rig.driverGroup);
+        rig.driverGroup.position.set(pose.driverPos.x, pose.driverPos.y, pose.driverPos.z);
+        rig.driverGroup.rotation.set(pose.driverRot.x, pose.driverRot.y, pose.driverRot.z);
+
+        if (rig.gunnerGroup.parent !== rig.root) rig.root.add(rig.gunnerGroup);
+        rig.gunnerGroup.position.set(
+          pose.driverPos.x * -0.75,
+          pose.driverPos.y * 0.94 + 0.28,
+          pose.driverPos.z + 0.86,
+        );
+        rig.gunnerGroup.rotation.set(
+          -pose.driverRot.x * 0.8,
+          -pose.driverRot.y,
+          pose.driverRot.z * 0.9,
+        );
+
+        rig.shadowDisc.position.set(pose.kartPos.x, 0.025, pose.kartPos.z);
+        rig.shadowDisc.scale.setScalar(Math.max(0.55, 1 - pose.kartPos.y * 0.14));
+
+        crashEmissiveHex = pose.emissiveHex;
+        crashEmissiveIntensity = pose.emissiveIntensity;
+
+        // Ongoing per-impact particle trails while kart & driver slide apart
+        if ((this.mode === 'playing' || this.mode === 'replay') && dt > 0 && Math.random() < 0.45) {
+          const prof = CRASH_PROFILES[r.crash.kind] ?? CRASH_PROFILES.shock;
+          const kartTrailPos = roadToWorld(r.s - pose.kartPos.z, r.lat + pose.kartPos.x, 0.35 + pose.kartPos.y * 0.4);
+          this.spawnBurst(kartTrailPos, prof.fxHex, 1);
+          if (r.crash.kind === 'rocket' || r.crash.kind === 'mine' || r.crash.kind === 'lavaGeyser') {
+            this.spawnSmokePuff(kartTrailPos, 0.9, 1, 0x475569);
+          } else if (r.crash.kind === 'ice' || r.crash.kind === 'blackIce' || r.crash.kind === 'iceBoulder') {
+            this.spawnSmokePuff(kartTrailPos, 0.75, 1, 0xe0f2fe);
+          }
+        }
+      } else if (r.flipTimer > 0) {
         const ft = 1 - Math.max(0, Math.min(1, r.flipTimer / Math.max(0.2, r.flipDuration)));
         const hopHeight = Math.sin(ft * Math.PI) * 3.1;
-        rig.bodyGroup.position.y = hopHeight;
+        rig.bodyGroup.position.set(0, hopHeight, 0);
         rig.bodyGroup.rotation.x = ft * Math.PI * 2;
         rig.bodyGroup.rotation.z = ft * Math.PI * 2;
         rig.bodyGroup.rotation.y = r.headingOffset + spinYaw * 0.4;
+        rig.shadowDisc.position.set(0, 0.025, 0);
+        rig.shadowDisc.scale.setScalar(Math.max(0.55, 1 - hopHeight * 0.12));
       } else {
-        rig.bodyGroup.position.y = roadHeave;
-        rig.bodyGroup.rotation.x = r.bodyPitch;
+        rig.bodyGroup.position.set(0, roadHeave + hoverHeight, 0);
+        rig.bodyGroup.rotation.x = r.bodyPitch - (airborne ? 0.035 : 0);
         rig.bodyGroup.rotation.y = r.headingOffset + spinYaw;
-        rig.bodyGroup.rotation.z = r.bodyRoll;
+        rig.bodyGroup.rotation.z = r.bodyRoll - (airborne ? r.steer * 0.2 : 0);
+        rig.shadowDisc.position.set(0, 0.025, 0);
+        rig.shadowDisc.scale.setScalar(airborne ? Math.max(0.68, 0.9 - hoverHeight * 0.1) : 1);
       }
-      // Driver leans noticeably into the apex & crouches slightly on boost
-      rig.driverGroup.rotation.z = -r.steer * 0.24 - r.bodyRoll * 0.55;
-      rig.driverGroup.rotation.x = r.boostTimer > 0 || r.overdriveTimer > 0 ? 0.14 : 0.04 + r.bodyPitch * 0.5;
-      rig.steeringWheel.rotation.z = -r.steer * 0.85;
+      if (!r.crash && rig.driverGroup.parent !== rig.bodyGroup) {
+        rig.bodyGroup.add(rig.driverGroup);
+        rig.driverGroup.position.set(0, 0.56, 0.14);
+        rig.driverGroup.rotation.set(0, 0, 0);
+      }
+      if (!r.crash && rig.gunnerGroup.parent !== rig.bodyGroup) {
+        rig.bodyGroup.add(rig.gunnerGroup);
+        rig.gunnerGroup.position.set(0, 0.62, 0.78);
+        rig.gunnerGroup.rotation.set(0, 0, 0);
+      }
+      updateKartWheels(rig, r, airborne, now);
+      if (this.mode === 'playing' && (r.isPlayer || r.isAI)) {
+        const event = this.driverDirector.update(r, this.racers, now);
+        if (event) {
+          this.replayRecorder.recordGesture(event);
+          if (this.isMultiplayer && r.isPlayer) this.callbacks.onEmitGesture?.(event);
+        }
+      }
+      const events = this.mode === 'replay' ? this.lastReplay?.gestures ?? [] : this.driverDirector.events;
+      animateDriver(rig, r, now, DriverDirector.active(events, r.id, now), this.comfort.reducedMotion);
 
-      // Crisp front wheel knuckle pivot steering & distance-synced rolling spin
-      const spinAngle = -r.distanceTraveled / 0.35;
-      rig.wheelPivots[0].rotation.y = -r.steer * 0.48;
-      rig.wheelPivots[1].rotation.y = -r.steer * 0.48;
-      rig.wheelSpinners.forEach((w) => {
-        w.rotation.x = spinAngle;
-      });
-
-      // Rear tire drift smoke & spark juice when carving hard corners or drifting
+      // Rear tire / hover-thruster drift smoke & spark juice when carving hard corners or drifting
       if ((this.mode === 'playing' || this.mode === 'replay') && r.driftIntensity > 0.3 && r.speed > 20) {
         this.driftSmokeAccum += dt;
         if (this.driftSmokeAccum >= 0.065 || r.isPlayer) {
           this.driftSmokeAccum = 0;
-          const smokeLeft = roadToWorld(r.s - 1.05, r.lat - 0.85, 0.22);
-          const smokeRight = roadToWorld(r.s - 1.05, r.lat + 0.85, 0.22);
+          const smokeLeft = roadToWorld(r.s - 1.05, r.lat - 0.85, 0.22 + hoverHeight);
+          const smokeRight = roadToWorld(r.s - 1.05, r.lat + 0.85, 0.22 + hoverHeight);
           this.spawnSmokePuff(r.steer > 0 ? smokeLeft : smokeRight, 0.65 + r.driftIntensity * 0.35, 1, 0xe2e8f0);
           if (r.driftIntensity > 0.72) {
             this.spawnBurst(r.steer > 0 ? smokeLeft : smokeRight, r.driftCharge > 0.7 ? 0x38bdf8 : 0xf59e0b, 1);
@@ -2581,7 +4835,7 @@ export class GameEngine {
       });
 
       // Boost flame cones
-      const flameOn = r.boostTimer > 0 || r.overdriveTimer > 0;
+      const flameOn = r.boostTimer > 0 || r.napalmTimer > 0 || r.ramPlowTimer > 0;
       rig.flameMeshes.forEach((f) => {
         f.visible = flameOn;
         if (flameOn) {
@@ -2590,48 +4844,44 @@ export class GameEngine {
         }
       });
 
-      // Character ability visual cues
-      const shieldOn = r.shieldTimer > 0;
-      rig.shieldMesh.visible = shieldOn;
-      rig.shieldRingMesh.visible = shieldOn;
-      if (shieldOn) {
-        rig.shieldMesh.rotation.y += dt * 1.4;
-        rig.shieldRingMesh.rotation.z -= dt * 2.6;
-        rig.shieldRingMesh.rotation.x = Math.PI / 2 + Math.sin(now * 4) * 0.22;
+      // Death Race ability visual contraptions (keep shield & discharge anchored to flying kart height on Air map)
+      const effectLiftY = r.crash || r.flipTimer > 0 ? 0 : hoverHeight;
+      rig.shield.mesh.position.y = effectLiftY;
+      rig.discharge.mesh.position.y = effectLiftY;
+      rig.shield.update(r.shieldTimer, r.hitFlashTimer, now, this.comfort.reducedMotion);
+      rig.discharge.update(r.empFlashTimer, this.comfort.reducedMotion);
+      rig.vulcanMesh.visible = r.gatlingTimer > 0 && !r.crash;
+      if (rig.vulcanMesh.visible) {
+        const shot = this.mode !== 'replay' && (r.isAI || r.isPlayer) ? 1 - r.gatlingFireAccum / 0.16 : (now / 0.16) % 1;
+        rig.vulcanMesh.position.z = 0.06 * (1 - shot) ** 3;
+        rig.flashes.forEach((flash, i) => {
+          flash.visible = shot < 0.44;
+          flash.scale.set(1, 1, (1 - shot) * (1 + 0.28 * Math.sin(now * 67 + i * 3)));
+          flash.rotation.z = now * 14 + i;
+        });
+        if (this.mode === 'replay' && dt > 0 && Math.random() < 0.35) {
+          this.spawnSmokePuff(roadToWorld(r.s + 2.4, r.lat, 0.68 + hoverHeight), 0.32, 1, 0xbcb4a4);
+        }
+      }
+      rig.ramPlowMesh.visible = r.ramPlowTimer > 0;
+      if (r.napalmTimer > 0 && Math.random() < 0.65) {
+        const tailPos = roadToWorld(r.s - 1.6, r.lat, 0.48 + hoverHeight);
+        this.spawnBurst(tailPos, 0xf97316, 2);
       }
 
-      rig.overdriveAuraMesh.visible = r.overdriveTimer > 0;
-      if (r.overdriveTimer > 0 && Math.random() < 0.55) {
-        const tailPos = roadToWorld(r.s - 1.5, r.lat, 0.48);
-        this.spawnBurst(tailPos, 0xf59e0b, 1);
-      }
-
-      const empOn = r.empFlashTimer > 0;
-      rig.empRingMesh.visible = empOn;
-      rig.empDomeMesh.visible = empOn;
-      if (empOn) {
-        const progress = 1 - Math.max(0, Math.min(1, r.empFlashTimer / 0.78));
-        const expand = 1 + progress * 10.5;
-        rig.empRingMesh.scale.setScalar(expand);
-        rig.empDomeMesh.scale.setScalar(1 + progress * 6.5);
-        const domeMat = rig.empDomeMesh.material as THREE.MeshBasicMaterial;
-        domeMat.opacity = Math.max(0, 0.36 * (1 - progress));
-      }
-
-      // Physically mounted held weapon prop behind roll hoop
+      // Rear tandem gunner visibly carries & swings the held weapon prop in-hand
       (Object.keys(rig.heldWeaponMeshes) as WeaponId[]).forEach((wKey) => {
         const prop = rig.heldWeaponMeshes[wKey];
-        const show = r.heldWeapon === wKey;
+        const throwingWindup = r.weaponAnimTimer > 0.45 && r.weaponAnimKind === wKey;
+        const show = r.heldWeapon === wKey || throwingWindup;
         prop.visible = show;
         if (show) {
-          prop.position.y = 1.48 + Math.sin(now * 5.2) * 0.05;
-          if (wKey === 'shock' || wKey === 'oil') {
-            prop.rotation.y = now * 1.9;
-          }
+          prop.position.set(0, 0, 0);
+          prop.rotation.y = wKey === 'oil' || wKey === 'ice' || wKey === 'mine' ? Math.PI : 0;
         }
       });
 
-      // Phase slip ghost transparency
+      // Phase slip ghost transparency & impact/crash emissive cue
       const isGhost = r.phaseTimer > 0;
       rig.bodyMaterials.forEach((mat) => {
         mat.transparent = isGhost;
@@ -2639,6 +4889,9 @@ export class GameEngine {
         if (r.hitFlashTimer > 0) {
           mat.emissive.setHex(0xffffff);
           mat.emissiveIntensity = 0.65;
+        } else if (crashEmissiveIntensity > 0) {
+          mat.emissive.setHex(crashEmissiveHex);
+          mat.emissiveIntensity = crashEmissiveIntensity;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
@@ -2668,8 +4921,11 @@ export class GameEngine {
       p.z += p.vz * dt;
       const ratio = p.life / p.maxLife;
       _dummy.position.set(p.x, p.y, p.z);
-      _dummy.scale.setScalar(p.size * ratio);
-      _dummy.rotation.set(p.life * 6, p.life * 4, 0);
+      // Align hot fragments with their ballistic path and shorten the trail as they cool.
+      const width = p.size * ratio * .42;
+      _vecA.set(p.vx, p.vy, p.vz);
+      _dummy.scale.set(width, width, width * (1 + _vecA.length() * .44));
+      _dummy.quaternion.setFromUnitVectors(_vecB.set(0, 0, 1), _vecA.normalize());
       _dummy.updateMatrix();
       this.particleMesh.setMatrixAt(i, _dummy.matrix);
       this.particleMesh.setColorAt(i, p.color);
@@ -2679,7 +4935,7 @@ export class GameEngine {
       if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     }
 
-    // Expanding additive electric plasma shockwave rings
+    // Expanding jets lose vertical momentum as debris falls
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i];
       sw.age += dt;
@@ -2693,9 +4949,49 @@ export class GameEngine {
       const t = sw.age / sw.duration;
       const ease = 1 - Math.pow(1 - t, 3);
       sw.mesh.scale.setScalar(0.55 + ease * sw.maxScale);
-      sw.mesh.rotation.z += dt * 1.4;
+      sw.mesh.position.y -= 9.8 * sw.age * dt;
       const mat = sw.mesh.material as THREE.MeshBasicMaterial;
       mat.opacity = 0.96 * (1 - t);
+    }
+
+    // Concentric acoustic pressure pulses propagating forward cleanly for Sonic Horn VFX
+    for (let i = this.sonicWaves.length - 1; i >= 0; i--) {
+      const sw = this.sonicWaves[i];
+      sw.age += dt;
+      if (sw.age >= sw.duration) {
+        this.scene.remove(sw.group);
+        disposeObject3D(sw.group);
+        this.sonicWaves.splice(i, 1);
+        continue;
+      }
+      const t = sw.age / sw.duration;
+      const ease = 1 - Math.pow(1 - t, 2.4);
+      sw.group.position.addScaledVector(sw.forward, dt * 28);
+      sw.group.scale.setScalar(0.7 + ease * sw.maxScale * 0.62);
+      sw.group.children.forEach((child, idx) => {
+        const m = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        if (m) m.opacity = (idx === 0 ? 0.95 : 0.85) * (1 - t * t);
+      });
+    }
+
+    // Forked plasma electrical lightning arcs for Shock Nova / EMP / Laser / Sky Mine
+    for (let i = this.electricArcs.length - 1; i >= 0; i--) {
+      const ea = this.electricArcs[i];
+      ea.age += dt;
+      if (ea.age >= ea.duration) {
+        this.scene.remove(ea.group);
+        disposeObject3D(ea.group);
+        this.electricArcs.splice(i, 1);
+        continue;
+      }
+      const t = ea.age / ea.duration;
+      const ease = 1 - Math.pow(1 - t, 3);
+      ea.group.scale.setScalar(0.65 + ease * ea.maxScale);
+      const flicker = Math.sin(ea.age * 75) > -0.25 ? 1 : 0.35;
+      ea.group.children.forEach((child) => {
+        const m = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        if (m) m.opacity = 0.96 * flicker * (1 - t);
+      });
     }
 
     // Billboard fiery explosion blasts & volumetric billowing smoke puffs
@@ -2727,14 +5023,14 @@ export class GameEngine {
 
   private updateTitleCamera(dt: number): void {
     const pos = roadToWorld(START_S + 8.5, 0.4, 0.02);
-    const orbitAngle = Math.sin(this.titleTime * 0.22) * 0.36;
-    const dist = 11.2;
+    const orbitAngle = this.comfort.reducedMotion ? 0 : Math.sin(this.titleTime * 0.12) * 0.24;
+    const dist = this.camera.aspect < 1 ? 6.8 : 5.8;
     _vecA.set(
       pos.x + Math.sin(orbitAngle + 0.58) * dist,
-      pos.y + 3.6 + Math.sin(this.titleTime * 0.35) * 0.35,
+      pos.y + 2.05,
       pos.z + Math.cos(orbitAngle + 0.58) * dist,
     );
-    _vecB.set(pos.x + 1.2, pos.y + 0.85, pos.z - 8.5);
+    _vecB.set(pos.x - (this.camera.aspect > 1.2 ? 1.05 : 0), pos.y + 0.7, pos.z);
     if (!this.camInitialized) {
       this.camPos.copy(_vecA);
       this.camLook.copy(_vecB);
@@ -2775,100 +5071,14 @@ export class GameEngine {
   }
 
   private updateRaceCamera(dt: number, targetRacer?: RacerEntity): void {
-    const player = targetRacer ?? this.racers.find((r) => r.isPlayer) ?? this.racers[0];
-    if (!player) return;
-    const sp = sampleTrack(player.s);
-    const pPos = roadToWorld(player.s, player.lat, 0);
-    const speedRatio = Math.min(1, player.speed / 36);
-    const isBoosting = player.boostTimer > 0 || player.overdriveTimer > 0;
-
-    // Spring-damped yaw swing, lateral chase offset, boom stretch & horizon roll/banking
-    const desiredYaw = (player.headingOffset * 0.42 + player.steer * 0.24) * speedRatio;
-    const desiredLatLag = -player.steer * (1.25 + player.driftIntensity * 0.95) * speedRatio;
-    const desiredBoom = isBoosting ? 1.55 : player.bodyPitch > 0.02 ? -0.75 : 0;
-    const desiredBank =
-      this.cameraStyle === 'hood'
-        ? -player.bodyRoll * 0.62 - player.steer * 0.045 * speedRatio
-        : -player.steer * 0.068 * speedRatio - player.bodyRoll * 0.28;
-
-    this.camYawLag += (desiredYaw - this.camYawLag) * (1 - Math.exp(-6.5 * dt));
-    this.camLatLag += (desiredLatLag - this.camLatLag) * (1 - Math.exp(-5.8 * dt));
-    this.camBoomLag += (desiredBoom - this.camBoomLag) * (1 - Math.exp(-4.8 * dt));
-    this.camBankAngle += (Math.max(-0.1, Math.min(0.1, desiredBank)) - this.camBankAngle) * (1 - Math.exp(-6.8 * dt));
-
-    let backDist = 7.9 + this.camBoomLag;
-    let heightOff = 3.55;
-    let lookAhead = 15.5;
-    if (this.cameraStyle === 'far') {
-      backDist = 11.4 + this.camBoomLag;
-      heightOff = 5.05;
-      lookAhead = 19.0;
-    } else if (this.cameraStyle === 'hood') {
-      backDist = -0.3;
-      heightOff = 1.62 + player.bodyPitch * 0.9;
-      lookAhead = 25.0;
-    }
-
-    // Rotate the track forward vector by camYawLag around track up vector for true 3D orbital follow
-    const cosY = Math.cos(this.camYawLag);
-    const sinY = Math.sin(this.camYawLag);
-    const dirX = sp.tangent.x * cosY + sp.right.x * sinY;
-    const dirY = sp.tangent.y * cosY + sp.right.y * sinY;
-    const dirZ = sp.tangent.z * cosY + sp.right.z * sinY;
-    const rightX = sp.right.x * cosY - sp.tangent.x * sinY;
-    const rightY = sp.right.y * cosY - sp.tangent.y * sinY;
-    const rightZ = sp.right.z * cosY - sp.tangent.z * sinY;
-
-    const sideShift = this.cameraStyle === 'hood' ? 0 : this.camLatLag;
-    const lookShift = player.steer * (this.cameraStyle === 'hood' ? 3.2 : 2.35) * speedRatio;
-
-    _vecA.set(
-      pPos.x - dirX * backDist + rightX * sideShift + sp.up.x * heightOff,
-      pPos.y - dirY * backDist + rightY * sideShift + sp.up.y * heightOff,
-      pPos.z - dirZ * backDist + rightZ * sideShift + sp.up.z * heightOff,
-    );
-    _vecB.set(
-      pPos.x + dirX * lookAhead + rightX * lookShift + sp.up.x * (0.95 - player.bodyPitch * 1.4),
-      pPos.y + dirY * lookAhead + rightY * lookShift + sp.up.y * (0.95 - player.bodyPitch * 1.4),
-      pPos.z + dirZ * lookAhead + rightZ * lookShift + sp.up.z * (0.95 - player.bodyPitch * 1.4),
-    );
-
-    if (!this.camInitialized) {
-      this.camPos.copy(_vecA);
-      this.camLook.copy(_vecB);
-      this.camInitialized = true;
-    } else {
-      const kPos = 1 - Math.exp(-(this.cameraStyle === 'hood' ? 18 : 9.2) * dt);
-      const kLook = 1 - Math.exp(-(this.cameraStyle === 'hood' ? 18 : 11.2) * dt);
-      this.camPos.lerp(_vecA, kPos);
-      this.camLook.lerp(_vecB, kLook);
-    }
-
-    // Horizon banking via camera.up vector for visceral Forza/NFS cornering feel
-    const sinB = Math.sin(this.camBankAngle);
-    const cosB = Math.cos(this.camBankAngle);
-    _vecC.set(
-      sp.up.x * cosB + rightX * sinB,
-      sp.up.y * cosB + rightY * sinB,
-      sp.up.z * cosB + rightZ * sinB,
-    ).normalize();
-    this.camUp.lerp(_vecC, 1 - Math.exp(-8 * dt)).normalize();
-    this.camera.up.copy(this.camUp);
-
-    // Dynamic FOV kick with speed / boost
-    const boostBonus = isBoosting ? 12 : 0;
-    const targetFov = 62 + Math.min(11, (player.speed / 58) * 11) + boostBonus;
-    this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-5.5 * dt));
-    this.camera.updateProjectionMatrix();
-
-    // Trauma squared decaying screen shake
-    const shake = this.trauma * this.trauma * 0.52;
-    this.camera.position.set(
-      this.camPos.x + (Math.random() - 0.5) * shake,
-      this.camPos.y + (Math.random() - 0.5) * shake,
-      this.camPos.z + (Math.random() - 0.5) * shake,
-    );
-    this.camera.lookAt(this.camLook);
+    const racer = targetRacer ?? this.racers.find(r => r.isPlayer) ?? this.racers[0];
+    if (!racer) return;
+    if (!this.camInitialized) this.raceCameraController.reset();
+    this.camInitialized = true;
+    const camTime = this.mode === 'replay' ? this.replayTime : this.raceTime;
+    const hoverOffset = this.getKartHoverHeight(racer, camTime);
+    this.raceCameraController.update(this.camera, racer, this.cameraStyle, dt,
+      camTime, this.trauma, this.comfort, this.world.root, hoverOffset);
   }
 
   /**
@@ -2899,8 +5109,100 @@ export class GameEngine {
     const pPos = roadToWorld(focus.s, focus.lat, 0);
     let targetFov = 54;
     let lerpRate = 7.5;
+    let rollTilt = 0;
+    let missileRight = sp.right;
 
-    if (sub === 'orbit') {
+    if (sub === 'missile') {
+      const liveRocket =
+        (this.replayMissileEventId
+          ? this.rockets.find((r) => r.eventId === this.replayMissileEventId)
+          : null) ?? this.rockets[0];
+
+      if (liveRocket) {
+        this.replayMissileEventId = liveRocket.eventId;
+        this.replayMissileImpactHold = null;
+        const rkPos = liveRocket.mesh.position;
+        const rkSp = sampleTrack(liveRocket.s);
+        const rkForward = new THREE.Vector3(0, 0, -1).applyQuaternion(liveRocket.mesh.quaternion).normalize();
+        const rkUp = new THREE.Vector3(0, 1, 0).applyQuaternion(liveRocket.mesh.quaternion).normalize();
+        const rkRight = new THREE.Vector3(1, 0, 0).applyQuaternion(liveRocket.mesh.quaternion).normalize();
+        missileRight = rkSp.right;
+        const latSide = liveRocket.lat >= 0 ? -1 : 1;
+        _vecA.set(
+          rkPos.x - rkForward.x * 4.2 + rkRight.x * (0.85 * latSide) + rkUp.x * 1.15,
+          rkPos.y - rkForward.y * 4.2 + rkRight.y * (0.85 * latSide) + rkUp.y * 1.15,
+          rkPos.z - rkForward.z * 4.2 + rkRight.z * (0.85 * latSide) + rkUp.z * 1.15,
+        );
+
+        const targetRacer = liveRocket.targetId
+          ? this.racers.find((r) => r.id === liveRocket.targetId)
+          : null;
+        _vecB.set(
+          rkPos.x + rkForward.x * 20,
+          rkPos.y + rkForward.y * 20,
+          rkPos.z + rkForward.z * 20,
+        );
+        if (targetRacer && targetRacer.s > liveRocket.s) {
+          const tPos = roadToWorld(targetRacer.s, targetRacer.lat, 0.95);
+          const dist = Math.max(0, targetRacer.s - liveRocket.s);
+          const aimBlend = Math.max(0.2, Math.min(0.85, 1 - dist / 110));
+          _vecB.lerp(
+            _vecC.set(tPos.x, tPos.y, tPos.z),
+            aimBlend,
+          );
+          targetFov = 74 + (1 - Math.min(1, dist / 65)) * 8;
+        } else {
+          targetFov = 74;
+        }
+        lerpRate = 18.0;
+        rollTilt = latSide * 0.055;
+      } else if (this.replayMissileImpactHold) {
+        const hold = this.replayMissileImpactHold;
+        hold.elapsed += dt * (this.replayPlaying ? Math.max(0.5, this.replaySpeed) : 0.35);
+        const hSp = sampleTrack(hold.s);
+        missileRight = hSp.right;
+        const hPos = roadToWorld(hold.s, hold.lat, 1.0);
+        const ang = hold.elapsed * 0.85 + 0.5;
+        const dist = 6.2 + hold.elapsed * 3.4;
+        _vecA.set(
+          hPos.x + (hSp.right.x * Math.sin(ang) - hSp.tangent.x * Math.cos(ang)) * dist,
+          hPos.y + 2.6 + hold.elapsed * 0.95,
+          hPos.z + (hSp.right.z * Math.sin(ang) - hSp.tangent.z * Math.cos(ang)) * dist,
+        );
+        _vecB.set(hPos.x, hPos.y + 0.4, hPos.z);
+        targetFov = 58;
+        lerpRate = 9.0;
+        if (hold.elapsed >= hold.duration) {
+          this.replayMissileImpactHold = null;
+        }
+      } else {
+        // Pre-launch lead-in (frame launcher kart) or wait between missiles
+        const upcoming = this.replayMissileEventId
+          ? this.replayMissiles.find(
+              (m) =>
+                m.eventId === this.replayMissileEventId &&
+                m.launchT >= this.replayTime &&
+                m.launchT - this.replayTime <= 0.2,
+            )
+          : null;
+        const launcher = upcoming ? this.racers.find((r) => r.id === upcoming.ownerId) : focus;
+        const lSp = sampleTrack(launcher?.s ?? focus.s);
+        missileRight = lSp.right;
+        const lPos = roadToWorld(launcher?.s ?? focus.s, launcher?.lat ?? focus.lat, 0);
+        _vecA.set(
+          lPos.x - lSp.tangent.x * 5.2 + lSp.right.x * 1.4 + lSp.up.x * 2.0,
+          lPos.y - lSp.tangent.y * 5.2 + lSp.right.y * 1.4 + lSp.up.y * 2.0,
+          lPos.z - lSp.tangent.z * 5.2 + lSp.right.z * 1.4 + lSp.up.z * 2.0,
+        );
+        _vecB.set(
+          lPos.x + lSp.tangent.x * 12,
+          lPos.y + lSp.tangent.y * 12 + 0.7,
+          lPos.z + lSp.tangent.z * 12,
+        );
+        targetFov = 62;
+        lerpRate = 10.0;
+      }
+    } else if (sub === 'orbit') {
       // Sweeping low hero arc around the focused kart
       const ang = this.replayTime * 0.58 + 0.55;
       const dist = 7.2;
@@ -2966,11 +5268,12 @@ export class GameEngine {
       this.camLook.lerp(_vecB, k);
     }
 
-    // Keep replay horizon level on broadcast/aerial cameras (slight tilt on low wheel cam!)
-    const wheelTilt = sub === 'wheel' ? -focus.steer * 0.08 : 0;
+    // Keep replay horizon level on broadcast/aerial cameras (slight tilt on low wheel & missile cam!)
+    const wheelTilt = sub === 'wheel' ? -focus.steer * 0.08 : rollTilt;
     const sinW = Math.sin(wheelTilt);
     const cosW = Math.cos(wheelTilt);
-    _vecC.set(sp.right.x * sinW, cosW, sp.right.z * sinW).normalize();
+    const refRight = sub === 'missile' ? missileRight : sp.right;
+    _vecC.set(refRight.x * sinW, cosW, refRight.z * sinW).normalize();
     this.camUp.lerp(_vecC, 1 - Math.exp(-8 * dt)).normalize();
     this.camera.up.copy(this.camUp);
 
@@ -2984,21 +5287,19 @@ export class GameEngine {
     const player = this.racers.find((r) => r.isPlayer) ?? this.racers[0];
     const def = getCharacter(player?.customization.characterId ?? this.customization.characterId);
     const abilityActiveLabel = player
-      ? player.overdriveTimer > 0
-        ? 'OVERDRIVE'
-        : player.shieldTimer > 0
-          ? 'AEGIS SHIELD'
+      ? player.gatlingTimer > 0
+        ? 'TWIN VULCAN'
+        : player.ramPlowTimer > 0
+          ? 'DREADNOUGHT WEDGE'
           : player.phaseTimer > 0
-            ? 'PHASE SLIP'
-            : player.magnetTimer > 0
-              ? 'VOLT TETHER'
-              : player.afterburnTimer > 0
-                ? 'CINDER TRAIL'
-                : player.stabilizeTimer > 0
-                  ? 'APEX GRIP'
-                  : player.mirageTimer > 0
-                    ? 'FROST DECOY'
-                    : null
+            ? 'CALTROP PHASE'
+            : player.harpoonTimer > 0
+              ? 'WINCH HARPOON'
+              : player.napalmTimer > 0
+                ? 'SCORCH NAPALM'
+                : player.shieldTimer > 0
+                  ? 'AEGIS SHIELD'
+                  : null
       : null;
 
     const standings = [...this.racers]
@@ -3032,6 +5333,7 @@ export class GameEngine {
       progressPct: player ? Math.round(getProgressPercent(player.s)) : 0,
       raceTime: this.raceTime,
       countdown: Math.max(0, Math.ceil(this.countdownTimer)),
+      gridIndex: this.gridIndex,
       heldWeapon: player?.heldWeapon ?? null,
       abilityCooldown: player?.abilityCooldown ?? 0,
       abilityMaxCooldown: def.abilityCooldown,
@@ -3039,6 +5341,17 @@ export class GameEngine {
       topSpeedKmh: player?.topSpeedKmh ?? 0,
       hitsLanded: player?.hitsLanded ?? 0,
       muted: this.audio.isMuted(),
+      voicesEnabled: this.audio.isVoicesEnabled(),
+      bgmEnabled: this.audio.isBgmEnabled(),
+      comfort: { ...this.comfort },
+      focusQuality: this.focusQuality,
+      driverReaction: (() => {
+        const event = player && DriverDirector.active(this.driverDirector.events, player.id, this.raceTime);
+        return event?.kind === 'angry' ? '#!@%' : null;
+      })(),
+      voiceCallout: this.activeVoiceCallout,
+      driftCharge: player?.driftCharge ?? 0,
+      boosting: !!player && (player.boostTimer > 0 || player.napalmTimer > 0 || player.ramPlowTimer > 0),
       cameraStyle: this.cameraStyle,
       isMultiplayer: this.isMultiplayer,
       currentMapId: this.currentMapId,
@@ -3046,6 +5359,7 @@ export class GameEngine {
       minimapRacers,
       bannerText: this.bannerText,
       bannerTone: this.bannerTone,
+      combatFeed: this.combatFeed,
       pickupReveal:
         this.pickupRevealWeapon && this.pickupRevealTimer > 0
           ? { weaponId: this.pickupRevealWeapon, remaining: this.pickupRevealTimer }
@@ -3062,6 +5376,11 @@ export class GameEngine {
           : this.replayCamera,
       replayFocusIndex: this.replayFocusIndex,
       replayRacers: this.racers.map((r) => ({ name: r.name, isPlayer: r.isPlayer })),
+      replayMissiles: this.replayMissiles,
+      replayActiveMissileId:
+        this.replayCamera === 'missile'
+          ? (this.replayMissileEventId ?? this.rockets[0]?.eventId ?? null)
+          : null,
     });
   }
 
@@ -3158,6 +5477,8 @@ export class GameEngine {
             tireTreadMap: this.textures.tireTreadMap,
             suitFabricMap: this.textures.suitFabricMap,
             brushedMetalMap: this.textures.brushedMetalMap,
+            metalNormal: this.textures.metalNormal,
+            metalRough: this.textures.metalRough,
             contactShadowMap: this.textures.contactShadowMap,
           },
         );
@@ -3230,7 +5551,10 @@ export class GameEngine {
     this.particleMat.dispose();
     this.world.dispose();
     this.textures.dispose();
+    this.pmremCache.forEach((tex) => tex.dispose());
+    this.pmremCache.clear();
     this.audio.dispose();
+    this.motionQuery.removeEventListener('change', this.onMotionChange);
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

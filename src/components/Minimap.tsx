@@ -47,10 +47,10 @@ export function Minimap({ racers }: MinimapProps) {
 
   return (
     <div
-      className="hud-cut bg-[#0b1118]/86 border border-white/15 p-2 shadow-[0_8px_20px_rgba(0,0,0,0.45)]"
+      className="track-minimap"
       aria-label="Track minimap"
     >
-      <svg width={layout.w} height={layout.h} viewBox={`0 0 ${layout.w} ${layout.h}`} className="block">
+      <svg role="img" aria-label="Course route and racer positions" width={layout.w} height={layout.h} viewBox={`0 0 ${layout.w} ${layout.h}`} className="block">
         <path d={layout.pathD} stroke="rgba(15,23,42,0.9)" strokeWidth="9" strokeLinecap="round" fill="none" />
         <path d={layout.pathD} stroke="rgba(226,232,240,0.72)" strokeWidth="4" strokeLinecap="round" fill="none" />
         {/* Finish line marker (top) */}

@@ -288,67 +288,74 @@ export function WeaponIcon({ id, className = 'w-8 h-8' }: { id: WeaponId; classN
 
 export function AbilityIcon({ id, className = 'w-7 h-7' }: { id: AbilityId; className?: string }) {
   switch (id) {
-    case 'overdrive':
+    case 'gatling':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <path d="M4 17L12 5L20 17H15.5L12 11.5L8.5 17H4Z" fill="#f59e0b" stroke="#090d13" strokeWidth="1.4" />
-          <path d="M7 21L12 13.5L17 21H7Z" fill="#ef4444" stroke="#090d13" strokeWidth="1.2" />
+          <rect x="4" y="6" width="12" height="3.2" rx="1" fill="#f59e0b" stroke="#090d13" strokeWidth="1.3" />
+          <rect x="4" y="11" width="12" height="3.2" rx="1" fill="#f59e0b" stroke="#090d13" strokeWidth="1.3" />
+          <rect x="4" y="16" width="10" height="2.6" rx="1" fill="#64748b" stroke="#090d13" strokeWidth="1.2" />
+          <path d="M17 7.5L22 5.5L20 9.5L22.5 12L18 14L20.5 17.5L16.5 14" fill="#ef4444" stroke="#090d13" strokeWidth="1.1" />
         </svg>
       );
-    case 'aegis':
+    case 'ramPlow':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
           <path
-            d="M12 2L20 5.5V12C20 16.8 16.6 20.6 12 22C7.4 20.6 4 16.8 4 12V5.5L12 2Z"
+            d="M3 16L8 5H16L21 16L12 20L3 16Z"
             fill="#38bdf8"
             stroke="#090d13"
             strokeWidth="1.5"
           />
-          <path d="M12 5.2L17 7.4V11.8C17 15 14.8 17.7 12 18.9V5.2Z" fill="#bae6fd" />
+          <path d="M6 15L12 8L18 15L12 17.5L6 15Z" fill="#e2e8f0" stroke="#090d13" strokeWidth="1.2" />
         </svg>
       );
-    case 'emp':
+    case 'sawblade':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" stroke="#facc15" strokeWidth="2.2" fill="rgba(250,204,21,0.18)" />
-          <circle cx="12" cy="12" r="5" stroke="#fef08a" strokeWidth="1.8" />
-          <circle cx="12" cy="12" r="2.2" fill="#facc15" />
+          <path
+            d="M12 2L14.5 5.8L19 4.5L18.2 9L22 11.5L18.2 14L19 18.5L14.5 17.2L12 21L9.5 17.2L5 18.5L5.8 14L2 11.5L5.8 9L5 4.5L9.5 5.8L12 2Z"
+            fill="#facc15"
+            stroke="#090d13"
+            strokeWidth="1.4"
+          />
+          <circle cx="12" cy="11.5" r="2.6" fill="#090d13" />
         </svg>
       );
-    case 'phase':
+    case 'cloakSpike':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <path d="M3 12L10 5V9H16L14 15H10V19L3 12Z" fill="#10b981" opacity="0.55" />
-          <path d="M8 12L15 5V9H21V15H15V19L8 12Z" fill="#34d399" stroke="#090d13" strokeWidth="1.3" />
+          <path d="M12 3L15.5 11H21L15 15L17 21L12 16.5L7 21L9 15L3 11H8.5L12 3Z" fill="#10b981" stroke="#090d13" strokeWidth="1.4" />
+          <circle cx="12" cy="13" r="2" fill="#ecfdf5" />
         </svg>
       );
-    case 'magnet':
+    case 'harpoon':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <path d="M6 5V13C6 16.3 8.7 19 12 19C15.3 19 18 16.3 18 13V5H14.5V13C14.5 14.4 13.4 15.5 12 15.5C10.6 15.5 9.5 14.4 9.5 13V5H6Z" fill="#c084fc" stroke="#090d13" strokeWidth="1.4" />
-          <rect x="6" y="4" width="3.5" height="3" fill="#f8fafc" />
-          <rect x="14.5" y="4" width="3.5" height="3" fill="#f8fafc" />
+          <path d="M4 20L15 9" stroke="#c084fc" strokeWidth="2.4" strokeLinecap="round" />
+          <path d="M11 6L20 4L18 13L15 9L11 6Z" fill="#a855f7" stroke="#090d13" strokeWidth="1.4" />
+          <circle cx="5" cy="19" r="2.5" fill="#f3e8ff" stroke="#090d13" strokeWidth="1.3" />
         </svg>
       );
-    case 'afterburn':
+    case 'napalm':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <path d="M12 2L16 9L21 11L15 15L16 22L12 18L8 22L9 15L3 11L8 9L12 2Z" fill="#fb923c" stroke="#090d13" strokeWidth="1.4" />
+          <path d="M12 2C14.5 6.5 19 8.5 19 13.5C19 17.5 15.9 21 12 21C8.1 21 5 17.5 5 13.5C5 10.2 7.2 7.8 9 6C9.2 8.2 10.6 9.5 12 2Z" fill="#f97316" stroke="#090d13" strokeWidth="1.4" />
+          <path d="M12 11C13.6 13 15 14.5 15 16.5C15 18.2 13.7 19.5 12 19.5C10.3 19.5 9 18.2 9 16.5C9 14.5 10.6 13 12 11Z" fill="#fef08a" />
         </svg>
       );
-    case 'stabilize':
+    case 'mortar':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="8" stroke="#6ee7b7" strokeWidth="2.2" fill="rgba(16,185,129,0.18)" />
-          <path d="M12 2V7M12 17V22M2 12H7M17 12H22" stroke="#ecfdf5" strokeWidth="2" />
-          <circle cx="12" cy="12" r="2.2" fill="#34d399" />
+          <path d="M12 4L15 10H9L12 4Z" fill="#34d399" stroke="#090d13" strokeWidth="1.3" />
+          <ellipse cx="12" cy="17.5" rx="8" ry="3.2" stroke="#10b981" strokeWidth="2" fill="rgba(52,211,153,0.22)" />
+          <circle cx="12" cy="17.5" r="2.2" fill="#059669" />
         </svg>
       );
-    case 'mirage':
+    case 'cryoNova':
       return (
         <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-          <polygon points="12,3 20,12 12,21 4,12" fill="#5eead4" stroke="#090d13" strokeWidth="1.4" opacity="0.55" />
-          <polygon points="12,6 17,12 12,18 7,12" fill="#99f6e4" stroke="#090d13" strokeWidth="1.3" />
+          <polygon points="12,2 16,9 22,12 16,15 12,22 8,15 2,12 8,9" fill="#5eead4" stroke="#090d13" strokeWidth="1.4" />
+          <circle cx="12" cy="12" r="2.6" fill="#f0fdfa" />
         </svg>
       );
   }

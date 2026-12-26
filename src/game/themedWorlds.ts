@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { addWorldDetail } from './worldDetail';
+import { installFocusCrowdAndBanners } from './focusCrowdAndBanners';
+import { installBiomeFocusScenery } from './focusScenery';
+import { applyInFocusMaterial, type FocusQualityTier, type InFocusUniformState } from './inFocusShader';
 import { getMapObstacles, type MapId } from './maps';
 import type { ProceduralTexturePack } from './textures';
 import {
@@ -58,7 +62,7 @@ function makeSkyDome(
         varying vec3 vWorldDir;
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = normalize(position);
+          vWorldDir = wp.xyz - cameraPosition;
           gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
@@ -71,13 +75,18 @@ function makeSkyDome(
         uniform float uSunPower;
         varying vec3 vWorldDir;
         void main() {
-          float h = clamp(vWorldDir.y, 0.0, 1.0);
+          vec3 skyDir = normalize(vWorldDir);
+          float h = clamp(skyDir.y, 0.0, 1.0);
           vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
           col = mix(col, uTopColor, smoothstep(0.22, 0.85, h));
-          float sunDot = max(dot(normalize(vWorldDir), uSunDir), 0.0);
+          float sunDot = max(dot(skyDir, uSunDir), 0.0);
           col += uSunColor * pow(sunDot, uSunPower) * 0.95;
           col += uSunColor * pow(sunDot, 16.0) * 0.18;
+          float haze = exp(-h * 8.0) * pow(sunDot, 5.0);
+          col = mix(col, uSunColor, haze * 0.22);
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     }),
@@ -105,7 +114,10 @@ function orientOnTrack(obj: THREE.Object3D, s: number, lat: number, yOff = 0): v
  * Rain-slicked neon cyber highway ringed by glowing skyscrapers, overhead holo-arches,
  * sweeping laser barrier gates, and neon holo-pylon obstacles.
  */
-export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandles {
+export function buildCyberpunkWorld(
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+): WorldHandles {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(d: T): T => {
@@ -165,29 +177,42 @@ export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandl
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(vCols, 3));
   terrainGeo.computeVertexNormals();
   const terrainMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.brushedMetalMap,
-      roughness: 0.42,
-      metalness: 0.68,
-      envMapIntensity: 0.32,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.brushedMetalMap,
+        normalMap: textures.metalNormal,
+        roughnessMap: textures.metalRough,
+        roughness: 0.42,
+        metalness: 0.68,
+        envMapIntensity: 0.38,
+      }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
   );
   root.add(new THREE.Mesh(terrainGeo, terrainMat));
 
-  // Rain-slicked dark asphalt road highway
+  // Rain-slicked dark asphalt road highway with in-focus specular puddles
   const roadMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.asphaltMap,
-      bumpMap: textures.asphaltBump,
-      bumpScale: 0.12,
-      color: 0x161e2e,
-      roughness: 0.36,
-      metalness: 0.25,
-      envMapIntensity: 0.28,
-      side: THREE.DoubleSide,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshPhysicalMaterial({
+        map: textures.asphaltMap,
+        normalMap: textures.asphaltNormal,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughnessMap: textures.asphaltRough,
+        color: 0x354257,
+        roughness: 0.55,
+        metalness: 0.28,
+        clearcoat: 0.62,
+        clearcoatRoughness: 0.28,
+        envMapIntensity: 0.68,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'asphalt', roadWear: true, puddles: true, strength: 1.15 },
+    ),
   );
   root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
 
@@ -222,15 +247,19 @@ export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandl
 
   // Elevated deck retaining walls & glowing glass guardrails
   const deckWallMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x14192a,
-      map: textures.cyberFacadeMap,
-      emissiveMap: textures.cyberFacadeMap,
-      emissive: new THREE.Color(0x1f2b5a),
-      emissiveIntensity: 0.75,
-      metalness: 0.7,
-      roughness: 0.35,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x14192a,
+        map: textures.cyberFacadeMap,
+        emissiveMap: textures.cyberFacadeMap,
+        emissive: new THREE.Color(0x1f2b5a),
+        emissiveIntensity: 0.75,
+        metalness: 0.7,
+        roughness: 0.35,
+      }),
+      focusUniforms,
+      { mode: 'cyber' },
+    ),
   );
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.85, -14, 0.1, 20, false)), deckWallMat));
   root.add(new THREE.Mesh(track(buildWallStripGeometry(ROAD_HALF_WIDTH + 0.85, -14, 0.1, 20, true)), deckWallMat));
@@ -251,16 +280,20 @@ export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandl
   // Towering Instanced Skyscrapers flanking the entire neon canyon
   const bldgGeo = track(new THREE.BoxGeometry(1, 1, 1));
   const bldgMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.cyberFacadeMap,
-      emissiveMap: textures.cyberFacadeMap,
-      emissive: new THREE.Color(0xa6e8ff),
-      emissiveIntensity: 0.95,
-      metalness: 0.65,
-      roughness: 0.32,
-      envMapIntensity: 0.55,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.cyberFacadeMap,
+        emissiveMap: textures.cyberFacadeMap,
+        emissive: new THREE.Color(0xa6e8ff),
+        emissiveIntensity: 0.45,
+        metalness: 0.65,
+        roughness: 0.32,
+        envMapIntensity: 0.62,
+      }),
+      focusUniforms,
+      { mode: 'cyber' },
+    ),
   );
   const bldgPositions: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; yaw: number; tint: THREE.Color }> = [];
   for (let i = 8; i < TRACK_SAMPLES.length - 6; i += 4) {
@@ -274,13 +307,14 @@ export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandl
       const sy = 44 + rand() * 145;
       const sx = 14 + rand() * 20;
       const sz = 14 + rand() * 22;
+      if (checkDist < ROAD_HALF_WIDTH + 5 + Math.hypot(sx, sz) / 2) continue;
       const tint =
         rand() > 0.48
           ? new THREE.Color('#7de8ff').lerp(new THREE.Color('#ffffff'), rand() * 0.45)
           : new THREE.Color('#ff8cd8').lerp(new THREE.Color('#c4b5fd'), rand() * 0.4);
       bldgPositions.push({
         x: tx,
-        y: sp.pos.y + sy * 0.35 - 24,
+        y: Math.min(getTerrainHeightAt(tx, tz), sp.pos.y - 2.4 + Math.max(0, checkDist - ROAD_HALF_WIDTH - 14) * 0.14) + sy * 0.5 - 0.1,
         z: tz,
         sx,
         sy,
@@ -420,7 +454,7 @@ export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandl
       fogDensity: 0.00055,
       hemiSky: 0x38bdf8,
       hemiGround: 0x3b0764,
-      hemiIntensity: 0.68,
+      hemiIntensity: 0.92,
       dirColor: 0xa5f3fc,
       dirIntensity: 1.45,
       rimColor: 0xf43f8e,
@@ -437,7 +471,10 @@ export function buildCyberpunkWorld(textures: ProceduralTexturePack): WorldHandl
  * Rough dark volcanic basalt slopes, glowing scrolling molten lava lakes beneath the canyon,
  * jagged obsidian spires, basalt boulders, and pulsing erupting magma geysers.
  */
-export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles {
+export function buildVolcanoWorld(
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+): WorldHandles {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(d: T): T => {
@@ -457,7 +494,7 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
       map: textures.volcanoLavaMap,
       emissiveMap: textures.volcanoLavaMap,
       emissive: new THREE.Color(0xff6b1a),
-      emissiveIntensity: 1.55,
+      emissiveIntensity: 0.95,
       roughness: 0.32,
       metalness: 0.08,
     }),
@@ -507,16 +544,20 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(vCols, 3));
   terrainGeo.computeVertexNormals();
   const terrainMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.volcanoBasaltMap,
-      bumpMap: textures.grassBump,
-      bumpScale: 1.15,
-      roughness: 0.94,
-      metalness: 0.04,
-      envMapIntensity: 0.12,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.volcanoBasaltMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        roughness: 0.94,
+        metalness: 0.04,
+        envMapIntensity: 0.16,
+      }),
+      focusUniforms,
+      { mode: 'volcano', triplanar: true, emberCracks: true, strength: 1.15 },
+    ),
   );
   root.add(new THREE.Mesh(terrainGeo, terrainMat));
 
@@ -526,7 +567,7 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
       map: textures.volcanoLavaMap,
       emissiveMap: textures.volcanoLavaMap,
       emissive: new THREE.Color(0xff5500),
-      emissiveIntensity: 1.65,
+      emissiveIntensity: 0.9,
       roughness: 0.28,
       metalness: 0.06,
       side: THREE.DoubleSide,
@@ -538,16 +579,21 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
 
   // Scorched volcanic gravel/basalt track ribbon
   const roadMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.asphaltMap,
-      bumpMap: textures.asphaltBump,
-      bumpScale: 0.24,
-      color: 0x5c4f49,
-      roughness: 0.88,
-      metalness: 0.04,
-      envMapIntensity: 0.18,
-      side: THREE.DoubleSide,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.asphaltMap,
+        normalMap: textures.asphaltNormal,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughnessMap: textures.asphaltRough,
+        color: 0x5c4f49,
+        roughness: 0.86,
+        metalness: 0.04,
+        envMapIntensity: 0.24,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'asphalt', roadWear: true, strength: 1.1 },
+    ),
   );
   root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
 
@@ -586,48 +632,40 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
 
   // Jagged basalt rock retaining walls & iron guardrails
   const basaltWallMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.volcanoBasaltMap,
-      color: 0x3b2f2a,
-      roughness: 0.96,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.volcanoBasaltMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        color: 0x3b2f2a,
+        roughness: 0.95,
+      }),
+      focusUniforms,
+      { mode: 'volcano', triplanar: true, emberCracks: true },
+    ),
   );
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.85, -8, 0.12, 16, false)), basaltWallMat));
   root.add(new THREE.Mesh(track(buildWallStripGeometry(ROAD_HALF_WIDTH + 0.85, -8, 0.12, 16, true)), basaltWallMat));
 
   const ironRailMat = track(
-    new THREE.MeshStandardMaterial({ color: 0x3b2c27, metalness: 0.72, roughness: 0.45, side: THREE.DoubleSide }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2c27,
+        normalMap: textures.metalNormal,
+        roughnessMap: textures.metalRough,
+        metalness: 0.74,
+        roughness: 0.42,
+        envMapIntensity: 0.55,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
   );
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.75, 0.4, 0.86, 12, true)), ironRailMat));
   root.add(new THREE.Mesh(track(buildWallStripGeometry(ROAD_HALF_WIDTH + 0.75, 0.4, 0.86, 12, false)), ironRailMat));
 
-  // Distant Volcano Cones & Caldera Peaks with glowing crater rims
-  const peakGeo = track(new THREE.ConeGeometry(230, 420, 10, 4));
-  const peakMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.volcanoBasaltMap,
-      color: 0x45352e,
-      roughness: 0.96,
-      envMapIntensity: 0.12,
-    }),
-  );
-  const peaks = new THREE.InstancedMesh(peakGeo, peakMat, 30);
-  for (let i = 0; i < 30; i++) {
-    const angle = (i / 30) * Math.PI * 2;
-    const radius = 2150 + rand() * 720;
-    const hScale = 1.0 + rand() * 1.45;
-    const wScale = 1.15 + rand() * 1.15;
-    dummy.position.set(Math.cos(angle) * radius, 95 * hScale - 20, -2180 + Math.sin(angle) * radius);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(wScale, hScale, wScale);
-    dummy.updateMatrix();
-    peaks.setMatrixAt(i, dummy.matrix);
-  }
-  peaks.instanceMatrix.needsUpdate = true;
-  peaks.computeBoundingSphere();
-  root.add(peaks);
-
-  // Roadside Jagged Obsidian / Basalt Spires (instanced)
+  // Roadside Jagged Obsidian / Basalt Spires (distant massif ring & focus-sphere trees/cliffs via focusScenery)
   const spireGeo = track(new THREE.ConeGeometry(3.8, 18, 6, 3));
   const sPos = spireGeo.attributes.position;
   for (let i = 0; i < sPos.count; i++) {
@@ -639,12 +677,18 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
   }
   spireGeo.computeVertexNormals();
   const spireMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.volcanoBasaltMap,
-      color: 0x3b312d,
-      roughness: 0.92,
-      metalness: 0.14,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.volcanoBasaltMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        color: 0x3b312d,
+        roughness: 0.92,
+        metalness: 0.14,
+      }),
+      focusUniforms,
+      { mode: 'volcano', triplanar: true, emberCracks: true },
+    ),
   );
   const spirePts: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rot: number }> = [];
   for (let i = 0; i < 620 && spirePts.length < 240; i++) {
@@ -655,7 +699,7 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
     const tx = sp.pos.x + sp.right.x * side * dist;
     const tz = sp.pos.z + sp.right.z * side * dist;
     const { dist: checkDist } = getTrackDistanceToCenterline(tx, tz);
-    if (checkDist < ROAD_HALF_WIDTH + 12.5) continue;
+    if (checkDist < ROAD_HALF_WIDTH + 24) continue;
     spirePts.push({
       x: tx,
       y: getTerrainHeightAt(tx, tz) + 2.8,
@@ -708,13 +752,19 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
   }
   rockGeo.computeVertexNormals();
   const boulderMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.volcanoBasaltMap,
-      color: 0x4c3b35,
-      emissive: 0x451205,
-      emissiveIntensity: 0.25,
-      roughness: 0.94,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.volcanoBasaltMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        color: 0x4c3b35,
+        emissive: 0x451205,
+        emissiveIntensity: 0.25,
+        roughness: 0.94,
+      }),
+      focusUniforms,
+      { mode: 'volcano', triplanar: true, emberCracks: true },
+    ),
   );
   const geyserVentGeo = track(new THREE.CylinderGeometry(1.55, 2.05, 0.34, 14));
   const geyserFlameGeo = track(new THREE.ConeGeometry(1.35, 5.2, 12, 1, true));
@@ -808,7 +858,7 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
       fogDensity: 0.0005,
       hemiSky: 0xfb923c,
       hemiGround: 0x451205,
-      hemiIntensity: 0.72,
+      hemiIntensity: 1.02,
       dirColor: 0xffd1a1,
       dirIntensity: 1.85,
       rimColor: 0xff5a1f,
@@ -825,7 +875,10 @@ export function buildVolcanoWorld(textures: ProceduralTexturePack): WorldHandles
  * High-altitude sunlit arctic snow ridge, translucent glacier ice arches, frozen valley lake,
  * jagged glacial ice boulders, and glossy black-ice slick patches.
  */
-export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
+export function buildIceWorld(
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+): WorldHandles {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(d: T): T => {
@@ -860,54 +913,8 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
     clouds.push(sp);
   }
 
-  // Snow-capped arctic peaks ring
-  const peakGeo = track(new THREE.ConeGeometry(245, 450, 11, 5));
-  const pPos = peakGeo.attributes.position;
-  const pColors = new Float32Array(pPos.count * 3);
-  const iceBase = new THREE.Color('#6994ba');
-  const pureSnow = new THREE.Color('#f1f7fc');
+  // High-altitude snow & glacial ridge terrain (distant massif & focus-sphere trees/cliffs via focusScenery)
   const tmpCol = new THREE.Color();
-  for (let i = 0; i < pPos.count; i++) {
-    const x = pPos.getX(i);
-    const y = pPos.getY(i);
-    const z = pPos.getZ(i);
-    const crag = (Math.sin(x * 0.04) * Math.cos(z * 0.05)) * 28;
-    if (y < 200) pPos.setXYZ(i, x + crag * 0.7, y, z + crag * 0.7);
-    const t = Math.max(0, Math.min(1, (y + 30) / 140));
-    tmpCol.copy(iceBase).lerp(pureSnow, t);
-    pColors[i * 3] = tmpCol.r;
-    pColors[i * 3 + 1] = tmpCol.g;
-    pColors[i * 3 + 2] = tmpCol.b;
-  }
-  peakGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
-  peakGeo.computeVertexNormals();
-  const peakMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.rockMap,
-      roughness: 0.78,
-      metalness: 0.08,
-      envMapIntensity: 0.35,
-    }),
-  );
-  const peaks = new THREE.InstancedMesh(peakGeo, peakMat, 36);
-  for (let i = 0; i < 36; i++) {
-    const angle = (i / 36) * Math.PI * 2;
-    const radius = 2250 + rand() * 680;
-    const hScale = 1.05 + rand() * 1.4;
-    const wScale = 1.2 + rand() * 1.25;
-    dummy.position.set(Math.cos(angle) * radius, 115 * hScale - 20, -2180 + Math.sin(angle) * radius);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(wScale, hScale, wScale);
-    dummy.updateMatrix();
-    peaks.setMatrixAt(i, dummy.matrix);
-  }
-  peaks.instanceMatrix.needsUpdate = true;
-  peaks.computeBoundingSphere();
-  root.add(peaks);
-
-  // High-altitude snow & glacial ridge terrain
   const segX = 104;
   const segZ = 220;
   const terrainGeo = track(new THREE.PlaneGeometry(1180, 4960, segX, segZ));
@@ -941,22 +948,26 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
   uvAttr.needsUpdate = true;
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(vCols, 3));
   terrainGeo.computeVertexNormals();
-  const iceTerrainTex = track(textures.iceFrostMap.clone());
+  const iceTerrainTex = track(textures.snowColor.clone());
   iceTerrainTex.wrapS = THREE.RepeatWrapping;
   iceTerrainTex.wrapT = THREE.RepeatWrapping;
   iceTerrainTex.needsUpdate = true;
 
   const terrainMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: iceTerrainTex,
-      bumpMap: textures.grassBump,
-      bumpScale: 0.42,
-      roughness: 0.76,
-      metalness: 0.06,
-      envMapIntensity: 0.34,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: iceTerrainTex,
+        normalMap: textures.snowNormal,
+        roughnessMap: textures.snowRough,
+        roughness: 0.76,
+        metalness: 0.06,
+        envMapIntensity: 0.4,
+      }),
+      focusUniforms,
+      { mode: 'ice', snowGlint: true, strength: 1.15 },
+    ),
   );
   root.add(new THREE.Mesh(terrainGeo, terrainMat));
 
@@ -975,18 +986,25 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
   lake.position.set(-285, 134, -2250);
   root.add(lake);
 
-  // Packed glacial snow-ice roadway
+  // Packed glacial snow-ice roadway with clearcoat black-ice response
   const roadMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.asphaltMap,
-      bumpMap: textures.asphaltBump,
-      bumpScale: 0.14,
-      color: 0xc2d8eb,
-      roughness: 0.42,
-      metalness: 0.14,
-      envMapIntensity: 0.52,
-      side: THREE.DoubleSide,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshPhysicalMaterial({
+        map: textures.asphaltMap,
+        normalMap: textures.asphaltNormal,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughnessMap: textures.asphaltRough,
+        color: 0xc2d8eb,
+        roughness: 0.38,
+        metalness: 0.16,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.18,
+        envMapIntensity: 0.68,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'ice', snowGlint: true, roadWear: true, strength: 1.1 },
+    ),
   );
   root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
 
@@ -1006,13 +1024,29 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
   root.add(new THREE.Mesh(track(buildRibbonGeometry(ROAD_HALF_WIDTH - 0.18, ROAD_HALF_WIDTH + 0.78, 0.06, 6)), iceEdgeMat));
 
   const iceWallMat = track(
-    new THREE.MeshStandardMaterial({ color: 0xb9d8ef, roughness: 0.58, metalness: 0.1 }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({ color: 0xb9d8ef, normalMap: textures.snowNormal, roughness: 0.56, metalness: 0.1 }),
+      focusUniforms,
+      { mode: 'ice', snowGlint: true },
+    ),
   );
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.85, -6.2, 0.12, 14, false)), iceWallMat));
   root.add(new THREE.Mesh(track(buildWallStripGeometry(ROAD_HALF_WIDTH + 0.85, -6.2, 0.12, 14, true)), iceWallMat));
 
   const railMat = track(
-    new THREE.MeshStandardMaterial({ color: 0xe0f2fe, metalness: 0.65, roughness: 0.28, side: THREE.DoubleSide }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        normalMap: textures.metalNormal,
+        roughnessMap: textures.metalRough,
+        metalness: 0.68,
+        roughness: 0.28,
+        envMapIntensity: 0.72,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
   );
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.75, 0.4, 0.86, 12, true)), railMat));
   root.add(new THREE.Mesh(track(buildWallStripGeometry(ROAD_HALF_WIDTH + 0.75, 0.4, 0.86, 12, false)), railMat));
@@ -1050,7 +1084,7 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
     const tx = sp.pos.x + sp.right.x * side * dist;
     const tz = sp.pos.z + sp.right.z * side * dist;
     const { dist: checkDist } = getTrackDistanceToCenterline(tx, tz);
-    if (checkDist < ROAD_HALF_WIDTH + 11.5) continue;
+    if (checkDist < ROAD_HALF_WIDTH + 16) continue;
     shardPts.push({
       x: tx,
       y: getTerrainHeightAt(tx, tz) + 2.2,
@@ -1095,10 +1129,10 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
   const blackIceGeo = track(new THREE.CircleGeometry(2.75, 22));
   const blackIceMat = track(
     new THREE.MeshPhysicalMaterial({
-      color: 0x0ea5e9,
+      color: 0x28516b,
       map: textures.iceFrostMap,
-      roughness: 0.04,
-      metalness: 0.38,
+      roughness: 0.12,
+      metalness: 0.16,
       clearcoat: 1.0,
       transparent: true,
       opacity: 0.68,
@@ -1183,16 +1217,652 @@ export function buildIceWorld(textures: ProceduralTexturePack): WorldHandles {
   };
 }
 
-export function buildWorldByMapId(mapId: MapId, textures: ProceduralTexturePack): WorldHandles {
-  switch (mapId) {
-    case 'cyberpunk':
-      return buildCyberpunkWorld(textures);
-    case 'volcano':
-      return buildVolcanoWorld(textures);
-    case 'ice':
-      return buildIceWorld(textures);
-    case 'pinecrest':
-    default:
-      return buildAlpineWorld(textures);
+/**
+ * 5) AIR — "Stratosphere Skyway"
+ * Floating aero-titanium highway suspended over a sunlit cloud sea by tethered
+ * colorful hot-air balloons, mooring cables, under-deck lift pods, and drifting sky blimps.
+ */
+export function buildAirWorld(
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+): WorldHandles {
+  const root = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(d: T): T => {
+    disposables.push(d);
+    return d;
+  };
+  const rand = mulberry32(4817);
+  const dummy = new THREE.Object3D();
+
+  const skySunDir = new THREE.Vector3(0.42, 0.36, -0.83).normalize();
+  root.add(makeSkyDome('#1d4ed8', '#38bdf8', '#f0f9ff', '#fffbeb', skySunDir, track, 300));
+
+  // Luminous upper & lower cloud sea below the skyway
+  const cloudFloorMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xe6f3fe,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: true,
+    }),
+  );
+  const cloudFloor = new THREE.Mesh(track(new THREE.PlaneGeometry(5400, 6200)), cloudFloorMat);
+  cloudFloor.rotation.x = -Math.PI / 2;
+  cloudFloor.position.set(0, -45, -2180);
+  root.add(cloudFloor);
+
+  // Aero-titanium sky-road deck
+  const roadMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.airDeckMap,
+        normalMap: textures.metalNormal,
+        normalScale: new THREE.Vector2(0.22, 0.22),
+        roughnessMap: textures.metalRough,
+        color: 0xe2e8f0,
+        roughness: 0.36,
+        metalness: 0.56,
+        envMapIntensity: 0.85,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'skydeck', roadWear: true, strength: 1.05 },
+    ),
+  );
+  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+
+  // Glowing cyan flight centerline & lane guides
+  const laneMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.laneMarkingsMap,
+      transparent: true,
+      depthWrite: false,
+      color: 0x7dd3fc,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.75,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      side: THREE.DoubleSide,
+    }),
+  );
+  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.024, 16)), laneMat));
+
+  // Under-deck structural aero truss spine & bright cyan wing-curbs
+  const trussMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.76, roughness: 0.32 }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
+  );
+  root.add(
+    new THREE.Mesh(
+      track(buildRibbonGeometry(-ROAD_HALF_WIDTH - 0.65, ROAD_HALF_WIDTH + 0.65, -0.78, 12)),
+      trussMat,
+    ),
+  );
+
+  const curbMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.curbMap,
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.38,
+      roughness: 0.35,
+      metalness: 0.3,
+    }),
+  );
+  const railMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.82, roughness: 0.22 }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
+  );
+  const cableMat = track(
+    new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.32 }),
+  );
+  for (const sgn of [-1, 1]) {
+    const inner = sgn > 0 ? ROAD_HALF_WIDTH : -ROAD_HALF_WIDTH - 0.7;
+    const outer = sgn > 0 ? ROAD_HALF_WIDTH + 0.7 : -ROAD_HALF_WIDTH;
+    root.add(new THREE.Mesh(track(buildRibbonGeometry(inner, outer, 0.045, 7)), curbMat));
+    root.add(new THREE.Mesh(track(buildWallStripGeometry(sgn * (ROAD_HALF_WIDTH + 0.92), 0.14, 0.78, 12, sgn > 0)), railMat));
+    root.add(new THREE.Mesh(track(buildWallStripGeometry(sgn * (ROAD_HALF_WIDTH + 0.92), 0.98, 1.12, 12, sgn > 0)), curbMat));
   }
+
+  // Hot-Air Balloon Envelopes + Gondola Baskets + Suspension Cables holding up the Sky Road
+  const balloonProfile = [
+    new THREE.Vector2(0.01, -4.6),
+    new THREE.Vector2(1.4, -3.3),
+    new THREE.Vector2(3.6, -1.0),
+    new THREE.Vector2(4.9, 1.8),
+    new THREE.Vector2(4.4, 4.4),
+    new THREE.Vector2(2.6, 6.2),
+    new THREE.Vector2(0.01, 6.8),
+  ];
+  const envelopeGeo = track(new THREE.LatheGeometry(balloonProfile, 16));
+  const envelopeCols = envelopeGeo.attributes.position;
+  const stripeColors = new Float32Array(envelopeCols.count * 3);
+  for (let i = 0; i < envelopeCols.count; i++) {
+    const ang = Math.atan2(envelopeCols.getZ(i), envelopeCols.getX(i));
+    const y = envelopeCols.getY(i);
+    const band = Math.sin(ang * 4) > 0 && Math.sin(y * 0.75) > -0.35;
+    stripeColors[i * 3] = band ? 1.0 : 0.88;
+    stripeColors[i * 3 + 1] = band ? 1.0 : 0.92;
+    stripeColors[i * 3 + 2] = band ? 1.0 : 0.97;
+  }
+  envelopeGeo.setAttribute('color', new THREE.BufferAttribute(stripeColors, 3));
+
+  const envelopeMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.56,
+      metalness: 0.04,
+      emissive: 0x0f172a,
+      emissiveIntensity: 0.08,
+    }),
+  );
+  const basketGeo = track(new THREE.BoxGeometry(1.75, 1.4, 1.75));
+  const basketMat = track(new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.9 }));
+  const burnerGeo = track(new THREE.ConeGeometry(0.45, 1.15, 8));
+  const burnerMat = track(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
+  const cableGeo = track(new THREE.CylinderGeometry(0.06, 0.06, 1, 6));
+
+  const supportSamples = TRACK_SAMPLES.filter((_, idx) => idx % 13 === 4);
+  const envelopeInst = track(new THREE.InstancedMesh(envelopeGeo, envelopeMat, supportSamples.length));
+  const basketInst = track(new THREE.InstancedMesh(basketGeo, basketMat, supportSamples.length));
+  const burnerInst = track(new THREE.InstancedMesh(burnerGeo, burnerMat, supportSamples.length));
+  const cableInst = track(new THREE.InstancedMesh(cableGeo, cableMat, supportSamples.length * 2));
+
+  const palette = [0xf43f5e, 0x0ea5e9, 0xfbbf24, 0x8b5cf6, 0x10b981, 0xf97316, 0xec4899];
+  const colorTmp = new THREE.Color();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const cableDir = new THREE.Vector3();
+  const cableQuat = new THREE.Quaternion();
+
+  supportSamples.forEach((sp, i) => {
+    const side = i % 2 === 0 ? 1 : -1;
+    const roadEdge = roadToWorld(sp.s, side * (ROAD_HALF_WIDTH + 1.0), -0.3);
+    const balloonBase = roadToWorld(sp.s, side * (ROAD_HALF_WIDTH + 14.5), 14.5 + (i % 3) * 3.8);
+    const scale = 1.0 + (i % 4) * 0.14;
+
+    dummy.position.set(balloonBase.x, balloonBase.y + 7.2 * scale, balloonBase.z);
+    dummy.rotation.set(0, (i * 0.7) % (Math.PI * 2), 0);
+    dummy.scale.setScalar(scale);
+    dummy.updateMatrix();
+    envelopeInst.setMatrixAt(i, dummy.matrix);
+    envelopeInst.setColorAt(i, colorTmp.setHex(palette[i % palette.length]));
+
+    dummy.position.set(balloonBase.x, balloonBase.y, balloonBase.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(scale);
+    dummy.updateMatrix();
+    basketInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(balloonBase.x, balloonBase.y + 1.45 * scale, balloonBase.z);
+    dummy.updateMatrix();
+    burnerInst.setMatrixAt(i, dummy.matrix);
+
+    // Dual diagonal suspension cables anchoring balloon gondola to sky-road edge
+    for (let c = 0; c < 2; c++) {
+      const roadAnchor = roadToWorld(
+        sp.s + (c === 0 ? -4.2 : 4.2),
+        side * (ROAD_HALF_WIDTH + 0.9),
+        -0.35,
+      );
+      cableDir.subVectors(balloonBase, roadAnchor);
+      const len = Math.max(1, cableDir.length());
+      cableDir.divideScalar(len);
+      cableQuat.setFromUnitVectors(upVec, cableDir);
+      dummy.position.copy(roadAnchor).lerp(balloonBase, 0.5);
+      dummy.quaternion.copy(cableQuat);
+      dummy.scale.set(1, len, 1);
+      dummy.updateMatrix();
+      cableInst.setMatrixAt(i * 2 + c, dummy.matrix);
+    }
+  });
+  [envelopeInst, basketInst, burnerInst, cableInst].forEach((inst) => {
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    root.add(inst);
+  });
+
+  // Under-deck buoyant lift helium pods spaced along the highway center
+  const liftPodSamples = TRACK_SAMPLES.filter((_, idx) => idx % 22 === 10);
+  const podGeo = track(new THREE.SphereGeometry(2.6, 14, 10).scale(1.3, 0.72, 2.4));
+  const podMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.28,
+      roughness: 0.28,
+      metalness: 0.4,
+    }),
+  );
+  const podInst = track(new THREE.InstancedMesh(podGeo, podMat, liftPodSamples.length));
+  liftPodSamples.forEach((sp, i) => {
+    const p = roadToWorld(sp.s, 0, -2.9);
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, Math.atan2(-sp.tangent.x, -sp.tangent.z), 0);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    podInst.setMatrixAt(i, dummy.matrix);
+  });
+  podInst.instanceMatrix.needsUpdate = true;
+  podInst.computeBoundingSphere();
+  root.add(podInst);
+
+  // Floating sky-deck arches (START & FINISH gantries)
+  root.add(buildGantry(START_S, false, textures, track, 0x0ea5e9));
+  root.add(buildGantry(FINISH_S, true, textures, track, 0xf43f5e));
+
+  const { boostPadMaterials, crates } = buildSharedBoostPadsAndCrates(
+    root,
+    textures,
+    track,
+    0x38bdf8,
+    0xfbbf24,
+  );
+
+  // Dense multi-tier clouds both BELOW and ABOVE the floating sky highway
+  const clouds: THREE.Sprite[] = [];
+  for (let i = 0; i < 110; i++) {
+    const mat = track(
+      new THREE.SpriteMaterial({
+        map: textures.cloudMap,
+        color: i < 65 ? 0xf8fcff : 0xffffff,
+        transparent: true,
+        opacity: i < 65 ? 0.72 + rand() * 0.2 : 0.46 + rand() * 0.22,
+        depthWrite: false,
+      }),
+    );
+    const sPos = sampleTrack(rand() * 4350).pos;
+    const sprite = new THREE.Sprite(mat);
+    const isLowerSea = i < 65;
+    sprite.position.set(
+      sPos.x + (rand() - 0.5) * 950,
+      isLowerSea ? sPos.y - 26 - rand() * 54 : 185 + rand() * 145,
+      sPos.z + (rand() - 0.5) * 650,
+    );
+    const sc = isLowerSea ? 140 + rand() * 240 : 120 + rand() * 220;
+    sprite.scale.set(sc, sc * (0.36 + rand() * 0.16), 1);
+    root.add(sprite);
+    clouds.push(sprite);
+  }
+
+  // Sky obstacles: skyMine (hovering storm buoy) & gustRing (aerodynamic crosswind vortex)
+  const obstacles: ObstacleMeshHandle[] = [];
+  const mineShellGeo = track(new THREE.OctahedronGeometry(0.92, 1));
+  const mineShellMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: 0x0284c7,
+      emissiveIntensity: 1.1,
+      metalness: 0.78,
+      roughness: 0.22,
+    }),
+  );
+  const gustRingGeo = track(new THREE.TorusGeometry(1.38, 0.18, 12, 24));
+  const gustRingMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+
+  getMapObstacles('air').forEach((def) => {
+    const grp = new THREE.Group();
+    orientOnTrack(grp, def.s, def.baseLat, 0);
+    if (def.kind === 'skyMine') {
+      const core = new THREE.Mesh(mineShellGeo, mineShellMat);
+      core.position.y = 1.25;
+      grp.add(core);
+      const halo = new THREE.Mesh(
+        track(new THREE.TorusGeometry(1.3, 0.08, 8, 24)),
+        track(new THREE.MeshBasicMaterial({ color: 0xfef08a })),
+      );
+      halo.position.y = 1.25;
+      halo.rotation.x = Math.PI / 2;
+      grp.add(halo);
+    } else {
+      const ring = new THREE.Mesh(gustRingGeo, gustRingMat);
+      ring.position.y = 1.55;
+      grp.add(ring);
+      const inner = new THREE.Mesh(track(new THREE.RingGeometry(0.3, 1.28, 20)), gustRingMat);
+      inner.position.y = 1.55;
+      grp.add(inner);
+    }
+    obstacles.push({ def, mesh: grp });
+    root.add(grp);
+  });
+
+  return {
+    root,
+    crates,
+    boostPadMaterials,
+    skySunDir,
+    clouds,
+    obstacles,
+    lighting: {
+      skyBackground: '#6ec0f5',
+      fogColor: '#e0f2fe',
+      fogDensity: 0.00032,
+      hemiSky: 0xffffff,
+      hemiGround: 0xbae6fd,
+      hemiIntensity: 0.96,
+      dirColor: 0xfffdf5,
+      dirIntensity: 2.15,
+      rimColor: 0x38bdf8,
+      rimIntensity: 0.85,
+      envIntensity: 0.92,
+      exposure: 1.08,
+    },
+    dispose: () => disposables.forEach((d) => d.dispose()),
+  };
+}
+
+/**
+ * 6) DESERT — "Redrock Dunes"
+ * Golden wind-rippled Sahara dunes framed by towering sandstone arches,
+ * terracotta canyon mesas, sweeping dust devils, and sandstone boulder hazards.
+ */
+export function buildDesertWorld(
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+): WorldHandles {
+  const root = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(d: T): T => {
+    disposables.push(d);
+    return d;
+  };
+  const rand = mulberry32(9327);
+  const dummy = new THREE.Object3D();
+
+  const skySunDir = new THREE.Vector3(0.46, 0.24, -0.85).normalize();
+  root.add(makeSkyDome('#1d4ed8', '#ea8f35', '#fde68a', '#fffbeb', skySunDir, track, 320));
+
+  // Wind-carved desert sand dunes & terracotta mesas terrain
+  const segX = 104;
+  const segZ = 220;
+  const terrainGeo = track(new THREE.PlaneGeometry(1180, 4960, segX, segZ));
+  terrainGeo.rotateX(-Math.PI / 2);
+  const posAttr = terrainGeo.attributes.position;
+  const uvAttr = terrainGeo.attributes.uv;
+  const vCols = new Float32Array(posAttr.count * 3);
+  const goldenSand = new THREE.Color('#eab66a');
+  const duneCrest = new THREE.Color('#f6d497');
+  const terracotta = new THREE.Color('#b4532a');
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const z = posAttr.getZ(i) - 2160;
+    const { dist, sample } = getTrackDistanceToCenterline(x, z);
+    const duneSwell = Math.sin(x * 0.045 + z * 0.025) * 3.8 + Math.cos(x * 0.09 - z * 0.05) * 2.1;
+    let y = getTerrainHeightAt(x, z) + (dist > ROAD_HALF_WIDTH + 10 ? duneSwell : 0);
+    if (dist < ROAD_HALF_WIDTH + 8.6) y = Math.min(y, sample.pos.y - 1.9);
+    posAttr.setXYZ(i, x, y, z);
+    uvAttr.setXY(i, x / 18, z / 18);
+
+    const relY = y - sample.pos.y;
+    if (relY > 18) {
+      tmpCol.copy(goldenSand).lerp(terracotta, Math.min(1, (relY - 18) / 36));
+    } else if (duneSwell > 1.8) {
+      tmpCol.copy(goldenSand).lerp(duneCrest, Math.min(1, (duneSwell - 1.8) / 3.8));
+    } else {
+      tmpCol.copy(goldenSand);
+    }
+    vCols[i * 3] = tmpCol.r;
+    vCols[i * 3 + 1] = tmpCol.g;
+    vCols[i * 3 + 2] = tmpCol.b;
+  }
+  uvAttr.needsUpdate = true;
+  terrainGeo.setAttribute('color', new THREE.BufferAttribute(vCols, 3));
+  terrainGeo.computeVertexNormals();
+
+  const terrainMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.desertSandMap,
+        normalMap: textures.rockNormal,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughnessMap: textures.rockRough,
+        roughness: 0.9,
+        metalness: 0.02,
+        envMapIntensity: 0.25,
+      }),
+      focusUniforms,
+      { mode: 'sand', triplanar: true, strength: 1.15 },
+    ),
+  );
+  root.add(new THREE.Mesh(terrainGeo, terrainMat));
+
+  // Sun-baked desert asphalt highway
+  const roadMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.asphaltMap,
+        normalMap: textures.asphaltNormal,
+        normalScale: new THREE.Vector2(0.28, 0.28),
+        roughnessMap: textures.asphaltRough,
+        color: 0x7c6f64,
+        roughness: 0.84,
+        metalness: 0.03,
+        envMapIntensity: 0.28,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'asphalt', roadWear: true, strength: 1.05 },
+    ),
+  );
+  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+
+  const laneMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.laneMarkingsMap,
+      transparent: true,
+      depthWrite: false,
+      color: 0xfde047,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      side: THREE.DoubleSide,
+    }),
+  );
+  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.024, 16)), laneMat));
+
+  const curbMat = track(
+    new THREE.MeshStandardMaterial({ map: textures.curbMap, color: 0xf59e0b, roughness: 0.72 }),
+  );
+  const desertRailMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({ color: 0xa16207, roughness: 0.68, metalness: 0.32 }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
+  );
+  for (const sgn of [-1, 1]) {
+    const inner = sgn > 0 ? ROAD_HALF_WIDTH : -ROAD_HALF_WIDTH - 0.72;
+    const outer = sgn > 0 ? ROAD_HALF_WIDTH + 0.72 : -ROAD_HALF_WIDTH;
+    root.add(new THREE.Mesh(track(buildRibbonGeometry(inner, outer, 0.04, 7)), curbMat));
+    root.add(new THREE.Mesh(track(buildWallStripGeometry(sgn * (ROAD_HALF_WIDTH + 0.96), 0.22, 0.84, 12, sgn > 0)), desertRailMat));
+  }
+
+  // Towering Natural Sandstone Canyon Arches framing scenic corners
+  const archGeo = track(new THREE.TorusGeometry(24, 3.6, 10, 24, Math.PI));
+  const archMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xb4532a,
+        map: textures.rockMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        roughness: 0.94,
+      }),
+      focusUniforms,
+      { mode: 'sand', triplanar: true },
+    ),
+  );
+  const archStations = [490, 1180, 1890, 2630, 3420, 3980];
+  archStations.forEach((s) => {
+    const arch = new THREE.Mesh(archGeo, archMat);
+    orientOnTrack(arch, s, 0, -2.2);
+    root.add(arch);
+  });
+
+  root.add(buildGantry(START_S, false, textures, track, 0xf59e0b));
+  root.add(buildGantry(FINISH_S, true, textures, track, 0xef4444));
+
+  const { boostPadMaterials, crates } = buildSharedBoostPadsAndCrates(
+    root,
+    textures,
+    track,
+    0xf59e0b,
+    0xfef08a,
+  );
+
+  // Sparse sunlit desert cirrus wisps
+  const clouds: THREE.Sprite[] = [];
+  for (let i = 0; i < 24; i++) {
+    const mat = track(
+      new THREE.SpriteMaterial({
+        map: textures.cloudMap,
+        color: 0xfff7ed,
+        transparent: true,
+        opacity: 0.35 + rand() * 0.2,
+        depthWrite: false,
+      }),
+    );
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set((rand() - 0.5) * 3200, 230 + rand() * 140, 250 - rand() * 4800);
+    const sc = 200 + rand() * 260;
+    sprite.scale.set(sc, sc * 0.32, 1);
+    root.add(sprite);
+    clouds.push(sprite);
+  }
+
+  // Desert obstacles: duneBoulder (terracotta sandstone outcrop) & dustDevil (spinning sand vortex)
+  const obstacles: ObstacleMeshHandle[] = [];
+  const boulderGeo = track(new THREE.DodecahedronGeometry(1.42, 1));
+  const boulderMat = track(
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xc26532,
+        map: textures.rockMap,
+        normalMap: textures.rockNormal,
+        roughness: 0.92,
+      }),
+      focusUniforms,
+      { mode: 'sand', triplanar: true },
+    ),
+  );
+  const devilConeGeo = track(new THREE.ConeGeometry(1.85, 5.2, 14, 1, true).rotateX(Math.PI).translate(0, 2.6, 0));
+  const devilConeMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      map: textures.desertSandMap,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+
+  getMapObstacles('desert').forEach((def) => {
+    const grp = new THREE.Group();
+    orientOnTrack(grp, def.s, def.baseLat, 0);
+    if (def.kind === 'dustDevil') {
+      const funnel = new THREE.Mesh(devilConeGeo, devilConeMat);
+      grp.add(funnel);
+      const baseRing = new THREE.Mesh(
+        track(new THREE.RingGeometry(1.1, 1.75, 20)),
+        track(
+          new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            transparent: true,
+            opacity: 0.65,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        ),
+      );
+      baseRing.rotation.x = -Math.PI / 2;
+      baseRing.position.y = 0.06;
+      grp.add(baseRing);
+    } else {
+      const rock = new THREE.Mesh(boulderGeo, boulderMat);
+      rock.position.y = 1.05;
+      rock.scale.set(1.2, 0.95, 1.05);
+      grp.add(rock);
+    }
+    obstacles.push({ def, mesh: grp });
+    root.add(grp);
+  });
+
+  return {
+    root,
+    crates,
+    boostPadMaterials,
+    skySunDir,
+    clouds,
+    obstacles,
+    lighting: {
+      skyBackground: '#f2c179',
+      fogColor: '#eed09d',
+      fogDensity: 0.00044,
+      hemiSky: 0xfff3d6,
+      hemiGround: 0xb4532a,
+      hemiIntensity: 0.92,
+      dirColor: 0xfff5d6,
+      dirIntensity: 2.25,
+      rimColor: 0xfbbf24,
+      rimIntensity: 0.72,
+      envIntensity: 0.62,
+      exposure: 1.06,
+    },
+    dispose: () => disposables.forEach((d) => d.dispose()),
+  };
+}
+
+/** Build a biome and attach shared trackside details & focus-sphere scenery under the same resource owner. */
+export function buildWorldByMapId(
+  mapId: MapId,
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+  focusQuality: FocusQualityTier = 'balanced',
+): WorldHandles {
+  const world =
+    mapId === 'cyberpunk' ? buildCyberpunkWorld(textures, focusUniforms) :
+    mapId === 'volcano' ? buildVolcanoWorld(textures, focusUniforms) :
+    mapId === 'ice' ? buildIceWorld(textures, focusUniforms) :
+    mapId === 'air' ? buildAirWorld(textures, focusUniforms) :
+    mapId === 'desert' ? buildDesertWorld(textures, focusUniforms) :
+    buildAlpineWorld(textures, focusUniforms);
+  const disposeDetail = addWorldDetail(world.root, mapId, textures, focusUniforms);
+  const scenery = installBiomeFocusScenery(world.root, mapId, textures, focusUniforms, focusQuality);
+  const crowdBanners = installFocusCrowdAndBanners(
+    world.root,
+    mapId,
+    textures,
+    focusUniforms,
+    focusQuality,
+  );
+  world.sceneryLods = [...scenery.handles, ...crowdBanners.handles];
+  const disposeWorld = world.dispose;
+  world.dispose = () => {
+    crowdBanners.dispose();
+    scenery.dispose();
+    disposeDetail();
+    disposeWorld();
+  };
+  return world;
 }

@@ -1,0 +1,6 @@
+CC0 1.0 Universal (Public Domain) Race Background Music
+
+Track: Midnight Cruiser
+Artist: Zane Little Music (https://opengameart.org/content/midnight-cruiser)
+License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+File: race_theme.mp3 (loudness-normalized & encoded at 96kbps stereo via ffmpeg)

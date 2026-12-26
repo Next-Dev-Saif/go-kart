@@ -1,5 +1,7 @@
 import type { KartCustomization } from './catalog';
+import type { CombatHitKind } from './crash';
 import type { MapId } from './maps';
+import type { GestureEvent } from './gestures';
 import type {
   ClientMessage,
   RacerSyncState,
@@ -9,6 +11,7 @@ import type {
 } from './protocol';
 
 export interface MultiplayerCallbacks {
+  onGesture?: (event: GestureEvent) => void;
   onWelcome?: (playerId: string) => void;
   onSnapshot?: (snapshot: RoomSnapshot) => void;
   onError?: (message: string) => void;
@@ -18,7 +21,7 @@ export interface MultiplayerCallbacks {
   onRemoteState?: (state: RacerSyncState) => void;
   onHazardEvent?: (event: WorldHazardEvent) => void;
   onCratePickup?: (crateIndex: number, ownerId: string, respawnAt: number) => void;
-  onHit?: (targetId: string, kind: 'rocket' | 'oil' | 'shock' | 'emp' | 'ice' | 'mine' | 'sonic', eventId: string, ownerId: string) => void;
+  onHit?: (targetId: string, kind: CombatHitKind, eventId: string, ownerId: string) => void;
   onRaceFinished?: (results: Array<{ id: string; name: string; finishTime: number | null; rank: number }>) => void;
   onConnectionChange?: (connected: boolean) => void;
 }
@@ -83,6 +86,9 @@ export class MultiplayerClient {
         case 'race:go':
           this.callbacks.onGo?.(msg.startAt);
           break;
+        case 'race:gesture':
+          this.callbacks.onGesture?.(msg.event);
+          break;
         case 'race:state':
           this.callbacks.onRemoteState?.(msg.state);
           break;
@@ -118,15 +124,15 @@ export class MultiplayerClient {
   send(msg: ClientMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
-    } else if (msg.type !== 'race:state') {
+    } else if (msg.type !== 'race:state' && msg.type !== 'race:gesture') {
       // Buffer non-high-frequency lobby/event messages until open
       this.pending.push(msg);
       this.connect();
     }
   }
 
-  createRoom(name: string, customization: KartCustomization): void {
-    this.send({ type: 'room:create', name, customization });
+  createRoom(name: string, customization: KartCustomization, mapId?: MapId): void {
+    this.send({ type: 'room:create', name, customization, mapId });
   }
 
   joinRoom(code: string, name: string, customization: KartCustomization): void {
@@ -135,6 +141,10 @@ export class MultiplayerClient {
 
   updateCustomization(customization: KartCustomization, name?: string): void {
     this.send({ type: 'room:update', customization, name });
+  }
+
+  setRoomCourse(mapId?: MapId): void {
+    this.send({ type: 'room:course', mapId });
   }
 
   startRace(): void {

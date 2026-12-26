@@ -1,4 +1,6 @@
+import { gridDuration, LIGHTS_SECONDS } from './src/game/gridTiming.ts';
 import http from 'node:http';
+import { isGestureEvent } from './src/game/gestures.ts';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -18,7 +20,7 @@ import {
   type ServerMessage,
   type ServerRoom,
 } from './src/game/protocol.ts';
-import { pickRandomMapId } from './src/game/maps.ts';
+import { isValidMapId, pickRandomMapId } from './src/game/maps.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
@@ -34,6 +36,7 @@ interface ClientConn {
   id: string;
   ws: WebSocket;
   roomCode: string | null;
+  lastGestureAt: number;
 }
 
 const rooms = new Map<string, ServerRoom>();
@@ -91,24 +94,24 @@ function detachClientFromRoom(conn: ClientConn): void {
 function startRoomCountdown(room: ServerRoom): void {
   clearRoomCountdown(room.code);
   room.phase = 'countdown';
-  room.countdownRemaining = 3;
-  const startAt = Date.now() + 3000;
+  room.countdownRemaining = gridDuration(room.players.size) + LIGHTS_SECONDS;
+  const startAt = Date.now() + room.countdownRemaining * 1000;
   room.raceStartAt = startAt;
-  room.mapId = pickRandomMapId();
+  room.mapId ??= pickRandomMapId();
   room.processedEvents.clear();
   for (const p of room.players.values()) {
     p.finished = false;
     p.finishTime = null;
   }
   broadcastSnapshot(room.code);
-  broadcast(room.code, { type: 'race:countdown', seconds: 3, startAt, mapId: room.mapId });
+  broadcast(room.code, { type: 'race:countdown', seconds: room.countdownRemaining, startAt, mapId: room.mapId });
 
   const timer = setInterval(() => {
     if (!rooms.has(room.code)) {
       clearRoomCountdown(room.code);
       return;
     }
-    room.countdownRemaining -= 1;
+    room.countdownRemaining = Math.ceil((startAt - Date.now()) / 1000);
     if (room.countdownRemaining <= 0) {
       clearRoomCountdown(room.code);
       room.phase = 'racing';
@@ -132,7 +135,7 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 
 wss.on('connection', (ws) => {
   const playerId = randomUUID().slice(0, 12);
-  const conn: ClientConn = { id: playerId, ws, roomCode: null };
+  const conn: ClientConn = { id: playerId, ws, roomCode: null, lastGestureAt: -Infinity };
   clients.set(playerId, conn);
 
   send(ws, { type: 'welcome', playerId });
@@ -145,11 +148,15 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    // During the walk-up and lights the starting grid is immutable.
+    if (typeof msg?.type !== 'string') return;
+    if (msg.type.startsWith('race:') && (!conn.roomCode || rooms.get(conn.roomCode)?.phase !== 'racing')) return;
     switch (msg.type) {
       case 'room:create': {
         detachClientFromRoom(conn);
         const code = generateRoomCode(new Set(rooms.keys()));
         const room = createRoom(code, playerId, msg.name, msg.customization);
+        if (isValidMapId(msg.mapId)) room.mapId = msg.mapId;
         rooms.set(code, room);
         conn.roomCode = code;
         send(ws, { type: 'room:snapshot', snapshot: toRoomSnapshot(room) });
@@ -197,6 +204,15 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'room:course': {
+        const room = conn.roomCode && rooms.get(conn.roomCode);
+        if (!room || room.hostId !== playerId || room.phase !== 'lobby') return;
+        if (msg.mapId !== undefined && !isValidMapId(msg.mapId)) return;
+        room.mapId = msg.mapId;
+        broadcastSnapshot(room.code);
+        break;
+      }
+
       case 'room:start': {
         if (!conn.roomCode) return;
         const room = rooms.get(conn.roomCode);
@@ -230,6 +246,17 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'race:gesture': {
+        const room = conn.roomCode ? rooms.get(conn.roomCode) : undefined;
+        if (!room || room.phase !== 'racing' || !room.players.has(playerId)) return;
+        if (!isGestureEvent(msg.event) || Date.now() - conn.lastGestureAt < 6500) return;
+        const raceTime = (Date.now() - (room.raceStartAt ?? Date.now())) / 1000;
+        if (Math.abs(msg.event.t - raceTime) > 3) return;
+        conn.lastGestureAt = Date.now();
+        broadcast(room.code, { type: 'race:gesture', event: { ...msg.event, racerId: playerId } }, playerId);
+        break;
+      }
+
       case 'race:state': {
         if (!conn.roomCode) return;
         const safeState = { ...msg.state, id: playerId };
@@ -251,7 +278,7 @@ wss.on('connection', (ws) => {
 
       case 'race:pickup': {
         if (!conn.roomCode) return;
-        const respawnAt = Date.now() + 7000;
+        const respawnAt = Date.now() + 7500;
         broadcast(conn.roomCode, {
           type: 'race:pickup',
           crateIndex: msg.crateIndex,

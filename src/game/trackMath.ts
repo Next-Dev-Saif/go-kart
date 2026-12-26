@@ -36,41 +36,41 @@ export interface BoostPadDef {
 export const ROAD_HALF_WIDTH = 7.6; // 15.2m wide alpine highway pass
 export const WALL_HALF_WIDTH = 7.1; // playable lateral bound before guardrail bounce
 
-// Grand Pinecrest Alpine Descent (~4,400m) dropping 390m from summit glaciers to valley harbor village
+// Multi-crest alpine/cyber/caldera/glacier descent (~4,400m) with uphill climbs, camelback bridges & valley plunges
 const CONTROL_POINTS: Vec3[] = [
   { x: 0, y: 396, z: 0 },
-  { x: 0, y: 390, z: -110 },
-  { x: 42, y: 379, z: -225 },
-  { x: 112, y: 367, z: -340 },
-  { x: 140, y: 355, z: -465 },
-  { x: 88, y: 342, z: -595 },
-  { x: -16, y: 329, z: -720 },
-  { x: -96, y: 316, z: -845 }, // High Steel Arch Gorge Bridge begins
-  { x: -120, y: 303, z: -985 },
-  { x: -82, y: 290, z: -1115 }, // Upper Pine Switchbacks
-  { x: 14, y: 277, z: -1240 },
-  { x: 118, y: 264, z: -1360 },
-  { x: 168, y: 251, z: -1495 },
-  { x: 128, y: 238, z: -1630 }, // Granite Arch Tunnel entrance
+  { x: 0, y: 386, z: -110 },
+  { x: 42, y: 362, z: -225 },
+  { x: 112, y: 344, z: -340 },
+  { x: 140, y: 358, z: -465 },
+  { x: 88, y: 368, z: -595 },
+  { x: -16, y: 336, z: -720 },
+  { x: -96, y: 314, z: -845 }, // High Steel Arch Gorge Bridge begins
+  { x: -120, y: 324, z: -985 }, // Arched bridge crest above gorge river
+  { x: -82, y: 294, z: -1115 }, // Upper Pine Switchbacks plunge
+  { x: 14, y: 272, z: -1240 },
+  { x: 118, y: 288, z: -1360 }, // Uphill switchback climb
+  { x: 168, y: 266, z: -1495 },
+  { x: 128, y: 240, z: -1630 }, // Granite Arch Tunnel entrance
   { x: 46, y: 224, z: -1760 },
-  { x: -34, y: 211, z: -1890 }, // Tunnel exit
-  { x: -116, y: 197, z: -2015 }, // Lakeview Cliffside Highway
-  { x: -158, y: 184, z: -2160 },
-  { x: -132, y: 170, z: -2305 },
-  { x: -48, y: 157, z: -2445 },
-  { x: 56, y: 144, z: -2575 },
-  { x: 132, y: 131, z: -2715 }, // Mid-Valley Timber Viaduct
-  { x: 144, y: 117, z: -2860 },
-  { x: 78, y: 104, z: -2995 },
-  { x: -24, y: 91, z: -3125 },
-  { x: -108, y: 78, z: -3260 },
-  { x: -116, y: 65, z: -3405 }, // Canyon Twin-Span Overpass Bridge
-  { x: -58, y: 52, z: -3550 },
-  { x: 28, y: 40, z: -3685 },
-  { x: 86, y: 29, z: -3820 },
-  { x: 64, y: 20, z: -3955 },
-  { x: 14, y: 13, z: -4090 },
-  { x: 0, y: 8, z: -4225 },
+  { x: -34, y: 212, z: -1890 }, // Tunnel exit
+  { x: -116, y: 224, z: -2015 }, // Lakeview Overlook Crest
+  { x: -158, y: 198, z: -2160 },
+  { x: -132, y: 166, z: -2305 },
+  { x: -48, y: 178, z: -2445 }, // Lakeview ridge roller climb
+  { x: 56, y: 152, z: -2575 },
+  { x: 132, y: 130, z: -2715 }, // Mid-Valley Timber Viaduct
+  { x: 144, y: 142, z: -2860 }, // Viaduct arch crest
+  { x: 78, y: 108, z: -2995 },
+  { x: -24, y: 86, z: -3125 },
+  { x: -108, y: 106, z: -3260 }, // Steep canyon climb
+  { x: -116, y: 92, z: -3405 }, // Canyon Twin-Span Overpass approach
+  { x: -58, y: 72, z: -3550 },
+  { x: 28, y: 50, z: -3685 },
+  { x: 86, y: 62, z: -3820 }, // Stadium kick-up crest
+  { x: 64, y: 34, z: -3955 },
+  { x: 14, y: 18, z: -4090 },
+  { x: 0, y: 9, z: -4225 },
   { x: 0, y: 5, z: -4360 }, // Runoff past Valley Village finish
 ];
 
@@ -117,7 +117,7 @@ function cross(a: Vec3, b: Vec3): Vec3 {
   };
 }
 
-const SAMPLE_COUNT = 840;
+const SAMPLE_COUNT = 960;
 const RAW_POINTS: Vec3[] = [];
 for (let i = 0; i <= SAMPLE_COUNT; i++) {
   RAW_POINTS.push(evalControlCurve(i / SAMPLE_COUNT));
@@ -316,7 +316,14 @@ export function getTerrainHeightAt(x: number, z: number): number {
         ? -Math.sin((sideDist / 58) * Math.PI) * 15.0 + ridge * 0.22
         : (sideDist - 58) * 0.45 + ridge * 0.72;
 
-  return baseRoadY - 2.15 + blend * cliffProfile;
+  // Nearest-point distance becomes radial beyond the final sample. Fade into
+  // a broad valley floor here so the left/right cliff profiles never form an end wall.
+  const end = SAMPLES[SAMPLES.length - 1].pos;
+  const approach = Math.max(0, Math.min(1, (end.z + 610 - z) / 530));
+  const valley = approach * approach * (3 - 2 * approach);
+  const lateral = Math.abs(x - sample.pos.x);
+  const foothills = Math.max(0, lateral - 46) * (0.24 + ridge * 0.002);
+  return baseRoadY - 2.15 + blend * (cliffProfile * (1 - valley) + foothills * valley);
 }
 
 // 16 rows of Weapon Crates (48 pickups across the grand ~4,400m pass)

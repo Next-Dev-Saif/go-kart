@@ -7,6 +7,14 @@ import {
 } from './catalog';
 import { WALL_HALF_WIDTH, FINISH_S, START_S, sampleTrack } from './trackMath';
 
+import {
+  RESPAWN_SHIELD_SECONDS,
+  getCrashDuration,
+  CRASH_PROFILES,
+  type Crash,
+  type ImpactKind,
+} from './crash';
+
 export interface RacerEntity {
   id: string;
   name: string;
@@ -32,6 +40,7 @@ export interface RacerEntity {
   distanceTraveled: number;
 
   // Timers & status
+  crash: Crash | null;
   spinTimer: number;
   flipTimer: number;
   flipDuration: number;
@@ -39,16 +48,19 @@ export interface RacerEntity {
   boostPower: number;
   shieldTimer: number;
   phaseTimer: number;
-  overdriveTimer: number;
+  gatlingTimer: number;
+  ramPlowTimer: number;
+  napalmTimer: number;
+  harpoonTimer: number;
   empFlashTimer: number;
-  magnetTimer: number;
-  afterburnTimer: number;
-  stabilizeTimer: number;
-  mirageTimer: number;
+  gatlingFireAccum: number;
+  napalmDropAccum: number;
   hitFlashTimer: number;
   invulnTimer: number;
   abilityCooldown: number;
   heldWeapon: WeaponId | null;
+  weaponAnimTimer: number;
+  weaponAnimKind: WeaponId | null;
 
   // Stats
   finished: boolean;
@@ -109,6 +121,7 @@ export function createRacerEntity(params: {
     prevSpeed: 0,
     prevLatVel: 0,
     distanceTraveled: 0,
+    crash: null,
     spinTimer: 0,
     flipTimer: 0,
     flipDuration: 0.9,
@@ -116,16 +129,19 @@ export function createRacerEntity(params: {
     boostPower: 0,
     shieldTimer: 0,
     phaseTimer: 0,
-    overdriveTimer: 0,
+    gatlingTimer: 0,
+    ramPlowTimer: 0,
+    napalmTimer: 0,
+    harpoonTimer: 0,
     empFlashTimer: 0,
-    magnetTimer: 0,
-    afterburnTimer: 0,
-    stabilizeTimer: 0,
-    mirageTimer: 0,
+    gatlingFireAccum: 0,
+    napalmDropAccum: 0,
     hitFlashTimer: 0,
     invulnTimer: 0,
     abilityCooldown: 0,
     heldWeapon: null,
+    weaponAnimTimer: 0,
+    weaponAnimKind: null,
     finished: false,
     finishTime: null,
     topSpeedKmh: 0,
@@ -145,7 +161,7 @@ export function stepRacerPhysics(
   input: ControlInput,
   dt: number,
   raceTime: number,
-): { hitWall: boolean; finishedNow: boolean; driftBoostTriggered: boolean } {
+): { hitWall: boolean; finishedNow: boolean; driftBoostTriggered: boolean; respawnedNow: boolean } {
   const clampedDt = Math.min(0.05, Math.max(0, dt));
   const stats = computeKartStats(racer.customization);
   const sample = sampleTrack(racer.s);
@@ -158,14 +174,40 @@ export function stepRacerPhysics(
   racer.boostTimer = Math.max(0, racer.boostTimer - clampedDt);
   racer.shieldTimer = Math.max(0, racer.shieldTimer - clampedDt);
   racer.phaseTimer = Math.max(0, racer.phaseTimer - clampedDt);
-  racer.overdriveTimer = Math.max(0, racer.overdriveTimer - clampedDt);
+  racer.gatlingTimer = Math.max(0, racer.gatlingTimer - clampedDt);
+  racer.ramPlowTimer = Math.max(0, racer.ramPlowTimer - clampedDt);
+  racer.napalmTimer = Math.max(0, racer.napalmTimer - clampedDt);
+  racer.harpoonTimer = Math.max(0, racer.harpoonTimer - clampedDt);
   racer.empFlashTimer = Math.max(0, racer.empFlashTimer - clampedDt);
-  racer.magnetTimer = Math.max(0, racer.magnetTimer - clampedDt);
-  racer.afterburnTimer = Math.max(0, racer.afterburnTimer - clampedDt);
-  racer.stabilizeTimer = Math.max(0, racer.stabilizeTimer - clampedDt);
-  racer.mirageTimer = Math.max(0, racer.mirageTimer - clampedDt);
   racer.hitFlashTimer = Math.max(0, racer.hitFlashTimer - clampedDt);
   racer.invulnTimer = Math.max(0, racer.invulnTimer - clampedDt);
+  if (racer.weaponAnimTimer > 0) {
+    racer.weaponAnimTimer = Math.max(0, racer.weaponAnimTimer - clampedDt);
+    if (racer.weaponAnimTimer <= 0) racer.weaponAnimKind = null;
+  }
+
+  if (racer.crash) {
+    const duration = getCrashDuration(racer.crash.kind);
+    const profile = CRASH_PROFILES[racer.crash.kind] ?? CRASH_PROFILES.shock;
+    racer.crash.age += clampedDt;
+    racer.speed *= Math.exp(-3.8 * clampedDt);
+    racer.s += racer.speed * clampedDt;
+    racer.distanceTraveled += racer.speed * clampedDt;
+    racer.spinTimer = Math.max(0, racer.spinTimer - clampedDt);
+    racer.latVel = racer.steer = racer.driftIntensity = racer.driftCharge = 0;
+    racer.isDrifting = false;
+    if (racer.crash.age >= duration) {
+      racer.crash = null;
+      racer.lat = Math.max(-WALL_HALF_WIDTH + 2, Math.min(WALL_HALF_WIDTH - 2, racer.lat));
+      racer.spinTimer = racer.flipTimer = racer.headingOffset = racer.bodyRoll = racer.bodyPitch = 0;
+      racer.speed = Math.min(racer.speed, profile.respawnSpeed);
+      if (racer.speed < profile.respawnSpeed) racer.speed = profile.respawnSpeed;
+      racer.shieldTimer = RESPAWN_SHIELD_SECONDS;
+      racer.invulnTimer = 0.5;
+      return { hitWall: false, finishedNow: false, driftBoostTriggered: false, respawnedNow: true };
+    }
+    return { hitWall: false, finishedNow: false, driftBoostTriggered: false, respawnedNow: false };
+  }
 
   // Snappy progressive steering — faster return/counter-steer snap than initial turn-in
   const steerInput = (input.right ? 1 : 0) - (input.left ? 1 : 0);
@@ -176,22 +218,23 @@ export function stepRacerPhysics(
   const steerBlend = 1 - Math.exp(-steerRate * clampedDt);
   racer.steer += (targetSteer - racer.steer) * steerBlend;
 
-  // Compute downhill gravity assistance from actual track slope
-  const gravityBonus = Math.max(0, -sample.slope) * 26;
+  // Compute bidirectional slope effect from track vertical profile (downhill speeds up, uphill climbs push back)
+  const slopeAssist = -sample.slope * 22;
   const isBoosting =
     racer.boostTimer > 0 ||
-    racer.overdriveTimer > 0 ||
+    racer.gatlingTimer > 0 ||
+    racer.ramPlowTimer > 0 ||
     racer.phaseTimer > 0 ||
-    racer.afterburnTimer > 0 ||
-    racer.mirageTimer > 0;
+    racer.napalmTimer > 0 ||
+    racer.harpoonTimer > 0;
 
-  let maxSpeed = stats.topSpeedMs + gravityBonus * 0.28;
-  if (racer.overdriveTimer > 0) maxSpeed += 7.0;
-  else if (racer.boostTimer > 0) maxSpeed += racer.boostPower || 11.5;
-  else if (racer.phaseTimer > 0) maxSpeed += 4.2;
-  else if (racer.magnetTimer > 0) maxSpeed += 4.8;
-  else if (racer.afterburnTimer > 0) maxSpeed += 4.5;
-  else if (racer.mirageTimer > 0) maxSpeed += 3.8;
+  let maxSpeed = Math.max(26, stats.topSpeedMs + slopeAssist * 0.28);
+  if (racer.boostTimer > 0) maxSpeed += racer.boostPower || 11.5;
+  else if (racer.napalmTimer > 0) maxSpeed += 6.2;
+  else if (racer.harpoonTimer > 0) maxSpeed += 5.8;
+  else if (racer.ramPlowTimer > 0) maxSpeed += 5.0;
+  else if (racer.phaseTimer > 0) maxSpeed += 4.4;
+  else if (racer.gatlingTimer > 0) maxSpeed += 3.5;
 
   let driftBoostTriggered = false;
 
@@ -210,15 +253,15 @@ export function stepRacerPhysics(
     racer.driftIntensity += (0 - racer.driftIntensity) * (1 - Math.exp(-8 * clampedDt));
     racer.driftCharge = 0;
   } else {
-    // Normal driving acceleration + downhill roll
+    // Normal driving acceleration + terrain slope gravity
     if (input.throttle || isBoosting) {
       const accelBoost = isBoosting ? 1.55 : 1.0;
-      racer.speed += (stats.accelMs2 * accelBoost + gravityBonus * 0.45) * clampedDt;
+      racer.speed += Math.max(3.5, stats.accelMs2 * accelBoost + slopeAssist * 0.42) * clampedDt;
     } else if (input.brake) {
       racer.speed -= 28 * clampedDt;
     } else {
-      // Coasting downhill still slowly rolls due to slope
-      racer.speed += (gravityBonus * 0.35 - 5.5) * clampedDt;
+      // Coasting rolls down slopes and naturally bleeds speed on uphill climbs
+      racer.speed += (slopeAssist * 0.35 - 5.5) * clampedDt;
     }
 
     // Engage dynamic drift either explicitly (drift key) OR automatically when carving hard at speed
@@ -252,9 +295,9 @@ export function stepRacerPhysics(
 
     // Steering lateral velocity + speed-sensitive grip curve & centrifugal force
     const speedRatio = Math.min(1, racer.speed / 24);
-    const highSpeedAuthority = 1.0 + Math.max(0, Math.min(0.22, (racer.speed - 28) / 80));
+    const highSpeedAuthority = 1.0 + Math.max(0, Math.min(0.12, (racer.speed - 28) / 120));
     const driftMultiplier = 1.0 + racer.driftIntensity * 0.36;
-    const gripBonus = racer.stabilizeTimer > 0 ? 1.28 : 1.0;
+    const gripBonus = racer.ramPlowTimer > 0 || racer.phaseTimer > 0 ? 1.15 : 1.0;
     const desiredLatVel =
       racer.steer *
       (10.8 + stats.handlingRate * 3.4) *
@@ -267,7 +310,7 @@ export function stepRacerPhysics(
     racer.latVel += (desiredLatVel - racer.latVel) * (1 - Math.exp(-grip * clampedDt));
 
     // Centrifugal outward push on sharper corners so turns feel weighty & physical
-    const centFactor = racer.stabilizeTimer > 0 ? 0.04 : 0.16;
+    const centFactor = racer.ramPlowTimer > 0 ? 0.1 : 0.16;
     const centrifugal = sample.curvature * racer.speed * racer.speed * centFactor;
     racer.latVel -= centrifugal * clampedDt;
   }
@@ -279,7 +322,7 @@ export function stepRacerPhysics(
   // Dynamic visual yaw slip angle — pronounced 3D rear swing when carving & drifting corners
   const speedYawFactor = Math.min(1, racer.speed / 20);
   const lateralSlip = Math.max(-0.22, Math.min(0.22, -racer.latVel * 0.011));
-  const steerYaw = -racer.steer * (0.24 + racer.driftIntensity * 0.24) * speedYawFactor;
+  const steerYaw = -racer.steer * (0.24 + racer.driftIntensity * 0.17) * speedYawFactor;
   const targetHeading = Math.max(-0.52, Math.min(0.52, steerYaw + lateralSlip * 0.45));
   racer.headingOffset += (targetHeading - racer.headingOffset) * (1 - Math.exp(-9.5 * clampedDt));
 
@@ -287,24 +330,24 @@ export function stepRacerPhysics(
   const safeDt = Math.max(0.008, clampedDt);
   const longAccel = (racer.speed - prevSpeed) / safeDt;
   const latAccel = (racer.latVel - prevLatVel) / safeDt;
-  const targetPitch = Math.max(-0.075, Math.min(0.068, -longAccel * 0.0032));
+  const targetPitch = Math.max(-0.075, Math.min(0.068, -longAccel * 0.0018));
   const targetRoll = Math.max(
     -0.145,
-    Math.min(0.145, -racer.steer * 0.095 * speedYawFactor - latAccel * 0.0028),
+    Math.min(0.145, -racer.steer * 0.045 * speedYawFactor - latAccel * 0.0015),
   );
   racer.bodyPitch += (targetPitch - racer.bodyPitch) * (1 - Math.exp(-8.0 * clampedDt));
   racer.bodyRoll += (targetRoll - racer.bodyRoll) * (1 - Math.exp(-10.5 * clampedDt));
   racer.prevSpeed = prevSpeed;
   racer.prevLatVel = prevLatVel;
 
-  // Track guardrail collision
+  // Track guardrail collision (scrub & bounce without full driver ejection)
   let hitWall = false;
   if (Math.abs(racer.lat) > WALL_HALF_WIDTH) {
     const sign = Math.sign(racer.lat);
     racer.lat = sign * WALL_HALF_WIDTH;
     if (Math.abs(racer.latVel) > 2.0) {
       hitWall = true;
-      if (!racer.shieldTimer && !racer.phaseTimer) {
+      if (!racer.shieldTimer && !racer.phaseTimer && !racer.ramPlowTimer) {
         racer.speed *= 0.96;
       }
     }
@@ -322,46 +365,149 @@ export function stepRacerPhysics(
     finishedNow = true;
   }
 
-  return { hitWall, finishedNow, driftBoostTriggered };
+  return { hitWall, finishedNow, driftBoostTriggered, respawnedNow: false };
 }
 
 export function applyHitToRacer(
   target: RacerEntity,
   duration = 0.72,
+  kind: ImpactKind = 'shock',
 ): 'blocked' | 'phased' | 'hit' {
-  if (target.invulnTimer > 0) return 'blocked';
+  if (target.crash || target.finished || target.invulnTimer > 0) return 'blocked';
   if (target.phaseTimer > 0) return 'phased';
+  if (target.ramPlowTimer > 0 && kind !== 'rocket' && kind !== 'mortar') {
+    target.invulnTimer = 0.35;
+    target.hitFlashTimer = 0.15;
+    return 'blocked';
+  }
   if (target.shieldTimer > 0) {
     target.shieldTimer = 0;
     target.invulnTimer = 0.55;
     target.hitFlashTimer = 0.18;
     return 'blocked';
   }
-  const adjustedDur = target.overdriveTimer > 0 ? duration * 0.65 : duration;
+  const profile = CRASH_PROFILES[kind] ?? CRASH_PROFILES.shock;
+  const adjustedDur = target.ramPlowTimer > 0 ? duration * 0.65 : duration;
+  target.crash = { kind, age: 0 };
   target.spinTimer = adjustedDur;
   target.hitFlashTimer = 0.25;
-  target.invulnTimer = 1.0;
-  target.speed *= target.overdriveTimer > 0 ? 0.78 : 0.6;
+  target.invulnTimer = profile.duration + 0.1;
+  target.speed *= target.ramPlowTimer > 0 ? Math.min(0.76, profile.speedRetention + 0.2) : profile.speedRetention;
   return 'hit';
 }
 
-export function pickRocketTarget(shooterS: number, shooterId: string, racers: RacerEntity[]): RacerEntity | null {
-  let leader: RacerEntity | null = null;
-  for (const r of racers) {
-    if (r.id === shooterId || r.finished) continue;
-    if (r.s <= shooterS + 1.5) continue;
-    if (!leader || r.s > leader.s) {
-      leader = r;
+/** Selects 1st and 2nd ahead race positions for twin-missile lock (falls back to 1st for both if only 1 target). */
+export function pickRocketTargets(
+  shooterS: number,
+  shooterId: string,
+  racers: readonly RacerEntity[],
+): [RacerEntity | null, RacerEntity | null] {
+  const ahead = racers
+    .filter((r) => r.id !== shooterId && !r.finished && r.phaseTimer <= 0 && r.s > shooterS + 1.5)
+    .sort((a, b) => b.s - a.s);
+  if (ahead.length === 0) return [null, null];
+  if (ahead.length === 1) return [ahead[0], ahead[0]];
+  return [ahead[0], ahead[1]];
+}
+
+export function pickRocketTarget(
+  shooterS: number,
+  shooterId: string,
+  racers: readonly RacerEntity[],
+): RacerEntity | null {
+  return pickRocketTargets(shooterS, shooterId, racers)[0];
+}
+
+export interface LoftedRocketStepInput {
+  age: number;
+  s: number;
+  lat: number;
+  y: number;
+  startY?: number;
+  targetY?: number;
+  cruiseAlt: number;
+  cruiseSpeed: number;
+  targetS: number | null;
+  targetLat: number | null;
+  dt: number;
+  wallHalfWidth: number;
+}
+
+export interface LoftedRocketStepResult {
+  age: number;
+  s: number;
+  lat: number;
+  y: number;
+  speed: number;
+  pitchAngle: number;
+}
+
+/**
+ * C1-smooth 3-phase skyward top-attack homing missile trajectory:
+ * 1) Forward launch clearing kart (0..0.18s)
+ * 2) Steep skyward boost up to cruiseAlt with slower horizontal advance (0.18..0.72s)
+ * 3) Supersonic cruise + smooth terminal dive from the sky onto target
+ */
+export function stepLoftedRocketFlight(input: LoftedRocketStepInput): LoftedRocketStepResult {
+  const dt = Math.max(0.001, input.dt);
+  const nextAge = input.age + dt;
+  const startY = input.startY ?? 0.95;
+  const targetY = input.targetY ?? 0.95;
+  const railEndY = startY + 0.95;
+  let speed = input.cruiseSpeed;
+  let nextY = input.y;
+  let pitchAngle = 0;
+
+  if (nextAge < 0.18) {
+    // Phase 1: Shoot forward ahead of kart
+    const u = nextAge / 0.18;
+    speed = 60 + u * 16;
+    nextY = startY + u * 0.95;
+    pitchAngle = 0.12;
+  } else if (nextAge < 0.72) {
+    // Phase 2: Steep vertical booster climb up into the sky (slow forward ground speed so climb angle is ~45-55 deg)
+    const u = (nextAge - 0.18) / 0.54;
+    const smooth = u * u * (3 - 2 * u);
+    speed = 54 - Math.sin(u * Math.PI) * 14 + u * 36;
+    nextY = railEndY + smooth * (input.cruiseAlt - railEndY);
+    pitchAngle = 0.85 * Math.sin(u * Math.PI * 0.85 + 0.1);
+  } else {
+    // Phase 3: Smooth acceleration to supersonic sky cruise + top-attack terminal dive
+    const accelU = Math.min(1, (nextAge - 0.72) / 0.28);
+    speed = 90 + accelU * (input.cruiseSpeed - 90);
+    if (input.targetS !== null && nextAge >= 0.85) {
+      const distAhead = Math.max(0, input.targetS - input.s);
+      const diveWindow = 95;
+      if (distAhead <= diveWindow) {
+        const diveU = Math.max(0, Math.min(1, 1 - distAhead / diveWindow));
+        const diveEase = diveU * diveU * (3 - 2 * diveU);
+        nextY = input.cruiseAlt + (targetY - input.cruiseAlt) * diveEase;
+        pitchAngle = -0.68 * Math.sin(diveU * Math.PI * 0.5);
+      } else {
+        nextY = input.cruiseAlt;
+        pitchAngle = 0;
+      }
+    } else {
+      nextY = input.cruiseAlt;
+      pitchAngle = 0;
     }
   }
-  return leader;
+
+  const nextS = input.s + speed * dt;
+  let nextLat = input.lat;
+  if (input.targetLat !== null && (input.targetS === null || input.targetS > input.s - 2)) {
+    nextLat += (input.targetLat - nextLat) * (1 - Math.exp(-12 * dt));
+    nextLat = Math.max(-input.wallHalfWidth, Math.min(input.wallHalfWidth, nextLat));
+  }
+
+  return { age: nextAge, s: nextS, lat: nextLat, y: nextY, speed, pitchAngle };
 }
 
 export function applyRocketFlip(
   target: RacerEntity,
   isLeaderDetonation: boolean,
 ): 'blocked' | 'phased' | 'hit' {
-  if (target.invulnTimer > 0) return 'blocked';
+  if (target.crash || target.finished || target.invulnTimer > 0) return 'blocked';
   if (target.phaseTimer > 0) return 'phased';
   if (target.shieldTimer > 0) {
     target.shieldTimer = 0;
@@ -369,53 +515,55 @@ export function applyRocketFlip(
     target.hitFlashTimer = 0.18;
     return 'blocked';
   }
+  const profile = CRASH_PROFILES.rocket;
   const baseDur = isLeaderDetonation ? 1.15 : 0.85;
-  const adjustedDur = target.overdriveTimer > 0 ? baseDur * 0.78 : baseDur;
+  const adjustedDur = target.ramPlowTimer > 0 ? baseDur * 0.78 : baseDur;
+  target.crash = { kind: 'rocket', age: 0 };
   target.flipDuration = adjustedDur;
   target.flipTimer = adjustedDur;
   target.spinTimer = Math.max(target.spinTimer, isLeaderDetonation ? 0.95 : 0.65);
   target.hitFlashTimer = 0.3;
-  target.invulnTimer = isLeaderDetonation ? 1.15 : 0.85;
-  target.speed *= isLeaderDetonation ? 0.45 : 0.62;
+  target.invulnTimer = profile.duration + 0.1;
+  target.speed *= isLeaderDetonation ? 0.42 : 0.58;
   return 'hit';
 }
 
 export function activateCharacterAbility(racer: RacerEntity): AbilityId | null {
-  if (racer.abilityCooldown > 0 || racer.finished) return null;
+  if (racer.crash || racer.abilityCooldown > 0 || racer.finished) return null;
   const def = getCharacter(racer.customization.characterId);
   racer.abilityCooldown = def.abilityCooldown;
 
   switch (def.abilityId) {
-    case 'overdrive':
-      racer.overdriveTimer = def.abilityDuration;
-      racer.speed = Math.max(racer.speed + 5.5, 42);
-      break;
-    case 'aegis':
-      racer.shieldTimer = def.abilityDuration;
-      break;
-    case 'emp':
-      racer.empFlashTimer = def.abilityDuration;
-      break;
-    case 'phase':
-      racer.phaseTimer = def.abilityDuration;
-      racer.speed = Math.max(racer.speed + 3.0, 34);
-      break;
-    case 'magnet':
-      racer.magnetTimer = def.abilityDuration;
+    case 'gatling':
+      racer.gatlingTimer = def.abilityDuration;
+      racer.gatlingFireAccum = 0;
       racer.speed = Math.max(racer.speed + 3.5, 36);
       break;
-    case 'afterburn':
-      racer.afterburnTimer = def.abilityDuration;
-      racer.speed = Math.max(racer.speed + 4.0, 37);
+    case 'ramPlow':
+      racer.ramPlowTimer = def.abilityDuration;
+      racer.speed = Math.max(racer.speed + 5.0, 40);
       break;
-    case 'stabilize':
-      racer.stabilizeTimer = def.abilityDuration;
-      racer.spinTimer = 0;
-      racer.invulnTimer = Math.max(racer.invulnTimer, 0.45);
+    case 'sawblade':
+      racer.speed = Math.max(racer.speed + 2.5, 35);
       break;
-    case 'mirage':
-      racer.mirageTimer = def.abilityDuration;
-      racer.speed = Math.max(racer.speed + 3.8, 35);
+    case 'cloakSpike':
+      racer.phaseTimer = def.abilityDuration;
+      racer.speed = Math.max(racer.speed + 4.0, 38);
+      break;
+    case 'harpoon':
+      racer.harpoonTimer = def.abilityDuration;
+      racer.speed = Math.max(racer.speed + 4.5, 38);
+      break;
+    case 'napalm':
+      racer.napalmTimer = def.abilityDuration;
+      racer.napalmDropAccum = 0;
+      racer.speed = Math.max(racer.speed + 5.5, 41);
+      break;
+    case 'mortar':
+      racer.speed = Math.max(racer.speed + 2.5, 35);
+      break;
+    case 'cryoNova':
+      racer.speed = Math.max(racer.speed + 3.2, 36);
       break;
   }
   return def.abilityId;
@@ -433,16 +581,23 @@ export function computeRanks(racers: RacerEntity[]): void {
   });
 }
 
-export function resolveKartCollisions(racers: RacerEntity[]): Array<{ a: RacerEntity; b: RacerEntity }> {
-  const pairs: Array<{ a: RacerEntity; b: RacerEntity }> = [];
+export interface KartCollisionPair {
+  a: RacerEntity;
+  b: RacerEntity;
+  ramAttacker?: RacerEntity;
+  ramVictim?: RacerEntity;
+}
+
+export function resolveKartCollisions(racers: RacerEntity[]): KartCollisionPair[] {
+  const pairs: KartCollisionPair[] = [];
   const minS = 3.1;
   const minLat = 2.05;
   for (let i = 0; i < racers.length; i++) {
     const a = racers[i];
-    if (a.phaseTimer > 0) continue;
+    if (a.crash || a.phaseTimer > 0) continue;
     for (let j = i + 1; j < racers.length; j++) {
       const b = racers[j];
-      if (b.phaseTimer > 0) continue;
+      if (b.crash || b.phaseTimer > 0) continue;
       const ds = b.s - a.s;
       const dLat = b.lat - a.lat;
       if (Math.abs(ds) < minS && Math.abs(dLat) < minLat) {
@@ -451,6 +606,24 @@ export function resolveKartCollisions(racers: RacerEntity[]): Array<{ a: RacerEn
         b.lat = Math.max(-WALL_HALF_WIDTH, Math.min(WALL_HALF_WIDTH, b.lat + pushLat));
         a.latVel -= (dLat >= 0 ? 1 : -1) * 2.5;
         b.latVel += (dLat >= 0 ? 1 : -1) * 2.5;
+
+        let ramAttacker: RacerEntity | undefined;
+        let ramVictim: RacerEntity | undefined;
+        if (a.ramPlowTimer > 0 && b.ramPlowTimer <= 0) {
+          ramAttacker = a;
+          ramVictim = b;
+        } else if (b.ramPlowTimer > 0 && a.ramPlowTimer <= 0) {
+          ramAttacker = b;
+          ramVictim = a;
+        }
+        if (ramAttacker && ramVictim) {
+          const outcome = applyHitToRacer(ramVictim, 0.95, 'ramPlow');
+          if (outcome === 'hit') {
+            ramAttacker.hitsLanded++;
+            pairs.push({ a, b, ramAttacker, ramVictim });
+            continue;
+          }
+        }
         pairs.push({ a, b });
       }
     }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Film, Flag, Map as MapIcon, Play, RotateCcw, Trophy, Users, Wrench } from 'lucide-react';
 import { GarageOverlay } from './components/GarageOverlay';
-import { TitleEmblem } from './components/GameIcons';
+import { TitleScreen } from './components/page-sections/title/TitleScreen';
+import { PauseMenu, ResultsMenu } from './components/page-sections/race/RaceDialogs';
 import { LobbyOverlay } from './components/LobbyOverlay';
 import { MapSelectorModal } from './components/MapSelectorModal';
 import { RaceHud } from './components/RaceHud';
@@ -27,6 +27,7 @@ const INITIAL_HUD: HudSnapshot = {
   progressPct: 0,
   raceTime: 0,
   countdown: 0,
+  gridIndex: -1,
   heldWeapon: null,
   abilityCooldown: 0,
   abilityMaxCooldown: 18,
@@ -34,6 +35,14 @@ const INITIAL_HUD: HudSnapshot = {
   topSpeedKmh: 0,
   hitsLanded: 0,
   muted: false,
+  voicesEnabled: true,
+  bgmEnabled: true,
+  comfort: { reducedMotion: false, stableHorizon: true, shake: true },
+  focusQuality: 'balanced',
+  driverReaction: null,
+  voiceCallout: null,
+  driftCharge: 0,
+  boosting: false,
   cameraStyle: 'chase',
   isMultiplayer: false,
   currentMapId: 'pinecrest',
@@ -41,6 +50,7 @@ const INITIAL_HUD: HudSnapshot = {
   minimapRacers: [],
   bannerText: null,
   bannerTone: 'info',
+  combatFeed: [],
   pickupReveal: null,
   hasReplay: false,
   replayTime: 0,
@@ -51,14 +61,9 @@ const INITIAL_HUD: HudSnapshot = {
   replayActiveCamera: 'orbit',
   replayFocusIndex: 0,
   replayRacers: [],
+  replayMissiles: [],
+  replayActiveMissileId: null,
 };
-
-function formatTime(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const d = Math.floor((sec % 1) * 100);
-  return `${m}:${String(s).padStart(2, '0')}.${String(d).padStart(2, '0')}`;
-}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -76,6 +81,7 @@ export default function App() {
     if (isValidMapId(param)) return param;
     return loadSelectedMap();
   });
+  const [lobbyCourse, setLobbyCourse] = useState<MapId>();
   const [mapModalOpen, setMapModalOpen] = useState(false);
 
   // Multiplayer lobby state
@@ -96,7 +102,7 @@ export default function App() {
 
   const syncBodyState = useCallback((mode: EngineMode) => {
     hudModeRef.current = mode;
-    if (mode === 'playing' || mode === 'countdown') {
+    if (mode === 'playing' || mode === 'intro' || mode === 'countdown') {
       document.body.dataset.state = 'playing';
     } else if (mode === 'paused') {
       document.body.dataset.state = 'paused';
@@ -131,6 +137,7 @@ export default function App() {
           }
           setHud(snap);
         },
+        onEmitGesture: (event) => mp.send({ type: 'race:gesture', event }),
         onEmitState: (state) => mp.send({ type: 'race:state', state }),
         onEmitEvent: (event) => mp.send({ type: 'race:event', event }),
         onEmitPickup: (crateIndex) => mp.send({ type: 'race:pickup', crateIndex }),
@@ -142,7 +149,14 @@ export default function App() {
     engineRef.current = engine;
 
     mp.setCallbacks({
-      onConnectionChange: (c) => setMpConnected(c),
+      onConnectionChange: (connected) => {
+        setMpConnected(connected);
+        if (!connected && roomSnapRef.current && ['intro', 'countdown'].includes(hudModeRef.current)) {
+          setRoomSnap(null);
+          setMpError('Disconnected before the start. Rejoin the lobby to race.');
+          engine.setMode('lobby');
+        }
+      },
       onWelcome: (id) => setMpPlayerId(id),
       onError: (msg) => setMpError(msg),
       onLeft: () => {
@@ -156,8 +170,10 @@ export default function App() {
           const pickedMap = snap.mapId ?? 'pinecrest';
           setSelectedMap(pickedMap);
           engine.startMultiplayerRace(mp.playerId ?? '', snap.players, pickedMap);
-          syncBodyState('countdown');
-        } else if (snap.phase === 'lobby' && hudModeRef.current === 'gameover') {
+          syncBodyState('intro');
+        } else if (snap.phase === 'lobby' && hudModeRef.current === 'lobby' && snap.mapId && engine.getMapId() !== snap.mapId) {
+          engine.setMap(snap.mapId, true);
+        } else if (snap.phase === 'lobby' && ['intro', 'countdown', 'gameover'].includes(hudModeRef.current)) {
           engine.setMode('lobby');
           syncBodyState('lobby');
         }
@@ -172,19 +188,20 @@ export default function App() {
         engine.triggerMultiplayerGo();
         syncBodyState('playing');
       },
+      onGesture: (event) => engine.applyRemoteGesture(event),
       onRemoteState: (st) => engine.applyRemoteState(st),
       onHazardEvent: (ev) => engine.applyRemoteHazardEvent(ev),
       onCratePickup: (idx, _owner, respawnAt) => engine.applyRemoteCratePickup(idx, respawnAt),
-      onHit: (targetId, kind) => engine.applyRemoteHit(targetId, kind),
+      onHit: (targetId, kind, _eventId, ownerId) => engine.applyRemoteHit(targetId, kind, ownerId),
     });
 
-    // Support ?autostart=1&map=cyberpunk|volcano|ice|pinecrest to jump directly into active racing
+    // Support ?autostart=1&map=cyberpunk|volcano|ice|pinecrest to start the selected race from the grid
     const params = new URLSearchParams(window.location.search);
     const paramMap = params.get('map');
     const bootMap = isValidMapId(paramMap) ? paramMap : selectedMapRef.current;
     if (params.get('autostart') === '1') {
-      engine.startOfflineRace(true, bootMap);
-      syncBodyState('playing');
+      engine.startOfflineRace(false, bootMap);
+      syncBodyState('intro');
     } else {
       syncBodyState('title');
     }
@@ -201,7 +218,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.defaultPrevented || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.closest('[role=dialog], [contenteditable=true]')) return;
+      if ((e.code === 'Enter' || e.code === 'Space') && (e.target as HTMLElement | null)?.closest('button, a, summary')) return;
+      if (e.repeat) return;
       const mode = hudModeRef.current;
 
       if (mode === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
@@ -209,7 +228,7 @@ export default function App() {
         (document.activeElement as HTMLElement | null)?.blur?.();
         setNewRecord(false);
         engineRef.current?.startOfflineRace(false);
-        syncBodyState('countdown');
+        syncBodyState('intro');
       } else if (e.code === 'Escape' || e.code === 'KeyP') {
         if (mode === 'playing') {
           e.preventDefault();
@@ -228,12 +247,21 @@ export default function App() {
       } else if (e.code === 'KeyR' && (mode === 'playing' || mode === 'paused') && !hud.isMultiplayer) {
         setNewRecord(false);
         engineRef.current?.startOfflineRace(false);
-        syncBodyState('countdown');
+        syncBodyState('intro');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [hud.isMultiplayer, syncBodyState]);
+
+  // Move focus to the current menu heading without touching in-race keyboard input.
+  useEffect(() => {
+    const heading = document.querySelector<HTMLElement>('main h1');
+    if (heading && ['title', 'garage', 'lobby'].includes(hud.mode)) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }, [hud.mode]);
 
   const handleCustomizationChange = useCallback((next: KartCustomization) => {
     setCustomization(next);
@@ -260,7 +288,7 @@ export default function App() {
       saveSelectedMap(overrideMap);
     }
     engineRef.current?.startOfflineRace(false, targetMap);
-    syncBodyState('countdown');
+    syncBodyState('intro');
   }, [syncBodyState]);
 
   const handleOpenGarage = useCallback(() => {
@@ -272,13 +300,17 @@ export default function App() {
   useEffect(() => {
     if (hud.mode !== 'garage') return;
     if (Object.keys(kartThumbnails).length >= 8) return;
-    const timer = window.setTimeout(() => {
-      const captured = engineRef.current?.captureKartThumbnails();
+    const engine = engineRef.current;
+    if (!engine) return;
+    let cancelled = false;
+    engine.modelsReady.then(() => {
+      if (cancelled) return;
+      const captured = engine.captureKartThumbnails();
       if (captured && Object.keys(captured).length > 0) {
         setKartThumbnails(captured);
       }
-    }, 120);
-    return () => window.clearTimeout(timer);
+    });
+    return () => { cancelled = true; };
   }, [hud.mode, kartThumbnails]);
 
   const handleOpenLobby = useCallback(() => {
@@ -293,11 +325,12 @@ export default function App() {
     syncBodyState('title');
   }, [syncBodyState]);
 
+  const featured = hud.standings[hud.gridIndex];
   const activeChar = getCharacter(customization.characterId);
   const activeMap = MAPS[selectedMap];
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#0e151d]">
+    <div className="relative w-full h-dvh overflow-hidden bg-[#10171d]">
       {/* Dedicated WebGL Mount Container (never unmounted by React HUD updates) */}
       <div
         ref={mountRef}
@@ -305,84 +338,9 @@ export default function App() {
         className="fixed inset-0 w-full h-full"
       />
 
-      {/* TITLE SCREEN — Live world camera tour + hero kart showcase */}
-      {hud.mode === 'title' && (
-        <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-6 sm:p-10">
-          {/* Upper-left negative space lockup */}
-          <div className="flex items-start justify-between gap-4">
-            <div className="pointer-events-auto">
-              <TitleEmblem />
-              <div className="mt-2 ml-2 text-xs font-display font-semibold tracking-[0.18em] uppercase text-white/95 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-                {activeMap.name} · {activeChar.name}
-              </div>
-            </div>
-          </div>
-
-          {/* Left-aligned clean action stack leaving hero 3D kart centered-right */}
-          <div className="flex flex-col items-start gap-2.5 pointer-events-auto max-w-[300px]">
-            <button
-              type="button"
-              data-start="true"
-              onClick={() => handleStartOffline()}
-              className="hud-cut w-full flex items-center justify-between gap-3 bg-amber-500 hover:bg-amber-400 text-[#0b1118] font-display italic font-bold text-xl uppercase tracking-wider px-6 py-3.5 shadow-[0_10px_28px_rgba(245,158,11,0.4)] transition-colors cursor-pointer"
-            >
-              <span>Race Offline</span>
-              <Play className="w-5 h-5 fill-current" />
-            </button>
-            <button
-              type="button"
-              data-open-maps="true"
-              onClick={() => setMapModalOpen(true)}
-              className="hud-cut-sm w-full flex items-center justify-between gap-3 bg-[#0b1118]/90 hover:bg-[#1a2430] text-white border border-white/25 font-display font-bold text-sm uppercase tracking-wider px-5 py-2.5 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center gap-2 truncate">
-                <MapIcon className="w-4 h-4 shrink-0" style={{ color: activeMap.accentHex }} />
-                <span className="truncate">{activeMap.name}</span>
-              </span>
-              <span
-                className="text-[10px] px-1.5 py-0.5 text-[#0b1118] font-bold shrink-0"
-                style={{ backgroundColor: activeMap.accentHex }}
-              >
-                TRACK
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenLobby}
-              className="hud-cut-sm w-full flex items-center justify-between gap-3 bg-[#0b1118]/88 hover:bg-[#1a2430] text-white border border-white/25 font-display font-bold text-base uppercase tracking-wider px-6 py-3 transition-colors cursor-pointer"
-            >
-              <span>Multiplayer</span>
-              <Users className="w-4 h-4 text-sky-400" />
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenGarage}
-              className="hud-cut-sm w-full flex items-center justify-between gap-3 bg-[#0b1118]/88 hover:bg-[#1a2430] text-white border border-white/25 font-display font-bold text-base uppercase tracking-wider px-6 py-3 transition-colors cursor-pointer"
-            >
-              <span>Garage</span>
-              <Wrench className="w-4 h-4 text-amber-400" />
-            </button>
-            {hud.hasReplay && (
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startReplay('title')}
-                className="hud-cut-sm w-full flex items-center justify-between gap-3 bg-[#0b1118]/88 hover:bg-[#1a2430] text-white border border-amber-400/50 font-display font-bold text-base uppercase tracking-wider px-6 py-3 transition-colors cursor-pointer"
-              >
-                <span>Last Replay</span>
-                <Film className="w-4 h-4 text-amber-400" />
-              </button>
-            )}
-          </div>
-
-          {/* Flat borderless bottom control hint */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-display tracking-wider uppercase text-white/90 drop-shadow-[0_2px_6px_rgba(0,0,0,0.92)]">
-            <span>Auto-Drive · A/D Steer · S Brake · E Ability · Space Item · C Camera · Esc Pause</span>
-            {bestTime !== null && (
-              <span className="text-amber-300 tabular-nums">Best {formatTime(bestTime)}</span>
-            )}
-          </div>
-        </div>
-      )}
+      {hud.mode === 'title' && <TitleScreen map={activeMap} driver={activeChar} bestTime={bestTime}
+        hasReplay={hud.hasReplay} onRace={() => handleStartOffline()} onMaps={() => setMapModalOpen(true)}
+        onGarage={handleOpenGarage} onLobby={handleOpenLobby} onReplay={() => engineRef.current?.startReplay('title')} />}
 
       {/* PIT GARAGE — Live 3D Kart Customization */}
       {hud.mode === 'garage' && (
@@ -399,6 +357,12 @@ export default function App() {
       {/* MULTIPLAYER LOBBY — Real WebSocket Rooms */}
       {hud.mode === 'lobby' && (
         <LobbyOverlay
+          course={roomSnap ? roomSnap.mapId : lobbyCourse}
+          onCourseChange={map => {
+            if (roomSnap) mpRef.current?.setRoomCourse(map);
+            else setLobbyCourse(map);
+            if (map) engineRef.current?.setMap(map, true);
+          }}
           connected={mpConnected}
           driverName={driverName}
           onNameChange={(n) => {
@@ -408,13 +372,22 @@ export default function App() {
           snapshot={roomSnap}
           localPlayerId={mpPlayerId}
           error={mpError}
-          onCreateRoom={() => mpRef.current?.createRoom(driverName, customization)}
+          onCreateRoom={() => mpRef.current?.createRoom(driverName, customization, lobbyCourse)}
           onJoinRoom={(code) => mpRef.current?.joinRoom(code, driverName, customization)}
           onLeaveRoom={() => mpRef.current?.leaveRoom()}
           onStartRace={() => mpRef.current?.startRace()}
           onBack={handleBackToTitle}
           onOpenGarage={handleOpenGarage}
         />
+      )}
+
+      {hud.mode === 'intro' && (
+        <div className="grid-intro" role="status">
+          {featured && <div className="grid-intro-name" style={{ borderColor: getCharacter(featured.characterId).accentColor }}>
+            <span>GRID {String(hud.gridIndex + 1).padStart(2, '0')} {featured.isPlayer && ' / YOU'}</span>
+            <strong>{featured.name}</strong>
+          </div>}
+        </div>
       )}
 
       {/* ACTIVE RACE HUD */}
@@ -439,181 +412,29 @@ export default function App() {
         <ReplayOverlay
           hud={hud}
           onTogglePlay={() => engineRef.current?.setReplayPlaying(!hud.replayPlaying)}
+          onToggleMute={() => engineRef.current?.toggleMute()}
           onSeek={(t) => engineRef.current?.seekReplay(t)}
           onSpeedChange={(sp) => engineRef.current?.setReplaySpeed(sp)}
           onCameraChange={(cam) => engineRef.current?.setReplayCamera(cam)}
           onFocusChange={(idx) => engineRef.current?.setReplayFocus(idx)}
+          onSelectMissile={(eventId) => engineRef.current?.focusReplayMissile(eventId)}
           onExit={() => engineRef.current?.stopReplay()}
         />
       )}
 
-      {/* PAUSE MODAL */}
-      {hud.mode === 'paused' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-          <div className="hud-cut bg-[#0b1118]/96 border border-white/22 p-6 w-full max-w-[340px] shadow-[0_20px_50px_rgba(0,0,0,0.7)]">
-            <h2 className="font-display italic font-bold text-3xl uppercase tracking-wider text-white text-center mb-5">
-              Paused
-            </h2>
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  engineRef.current?.resume();
-                  syncBodyState('playing');
-                }}
-                className="hud-cut-sm w-full flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-[#0b1118] font-display font-bold uppercase tracking-wider py-3 cursor-pointer"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                Resume
-              </button>
-              {!hud.isMultiplayer && (
-                <button
-                  type="button"
-                  onClick={() => handleStartOffline()}
-                  className="hud-cut-sm w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/18 text-white font-display font-bold uppercase tracking-wider py-2.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  Restart
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startReplay('title')}
-                className="hud-cut-sm w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/18 text-white font-display font-bold uppercase tracking-wider py-2.5 cursor-pointer"
-              >
-                <Film className="w-4 h-4 text-sky-400" />
-                Watch Replay
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenGarage}
-                className="hud-cut-sm w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/18 text-white font-display font-bold uppercase tracking-wider py-2.5 cursor-pointer"
-              >
-                <Wrench className="w-4 h-4 text-amber-400" />
-                Garage
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (roomSnap) mpRef.current?.leaveRoom();
-                  handleBackToTitle();
-                }}
-                className="hud-cut-sm w-full bg-white/6 hover:bg-white/14 text-slate-300 font-display font-bold uppercase tracking-wider py-2.5 cursor-pointer"
-              >
-                Title Screen
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {hud.mode === 'paused' && <PauseMenu hud={hud}
+        onResume={() => { engineRef.current?.resume(); syncBodyState('playing'); }}
+        onRestart={() => handleStartOffline()} onReplay={() => engineRef.current?.startReplay('title')}
+        onGarage={handleOpenGarage} onTitle={() => { if (roomSnap) mpRef.current?.leaveRoom(); handleBackToTitle(); }}
+        onComfort={(setting, value) => engineRef.current?.setComfort(setting, value)}
+        onFocusQuality={(tier) => engineRef.current?.setFocusQuality(tier)}
+        onToggleVoices={(value) => engineRef.current?.setVoicesEnabled(value)}
+        onToggleBgm={(value) => engineRef.current?.setBgmEnabled(value)} />}
 
-      {/* FINISH / PODIUM RESULTS MODAL */}
-      {hud.mode === 'gameover' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/62 p-4">
-          <div className="hud-cut bg-[#0b1118]/96 border border-amber-400/50 p-6 w-full max-w-[460px] shadow-[0_24px_60px_rgba(0,0,0,0.75)]">
-            <div className="flex items-center justify-center gap-2.5 mb-1">
-              <Trophy className="w-7 h-7 text-amber-400" />
-              <h2 className="font-display italic font-bold text-3xl sm:text-4xl uppercase tracking-wider text-white">
-                {hud.rank === 1 ? 'Victory!' : `Finished #${hud.rank}`}
-              </h2>
-            </div>
-            {newRecord && (
-              <div className="text-center text-xs font-display font-bold uppercase tracking-widest text-amber-400 mb-3">
-                New Course Record
-              </div>
-            )}
-
-            {/* Key Stats Strip */}
-            <div className="grid grid-cols-3 gap-2 my-4">
-              <div className="bg-white/6 border border-white/12 p-2.5 text-center">
-                <div className="text-[10px] font-display uppercase tracking-wider text-slate-400">Time</div>
-                <div className="font-display font-bold text-lg text-white tabular-nums">
-                  {formatTime(hud.raceTime)}
-                </div>
-              </div>
-              <div className="bg-white/6 border border-white/12 p-2.5 text-center">
-                <div className="text-[10px] font-display uppercase tracking-wider text-slate-400">Top Speed</div>
-                <div className="font-display font-bold text-lg text-amber-400 tabular-nums">
-                  {hud.topSpeedKmh}
-                </div>
-              </div>
-              <div className="bg-white/6 border border-white/12 p-2.5 text-center">
-                <div className="text-[10px] font-display uppercase tracking-wider text-slate-400">Best</div>
-                <div className="font-display font-bold text-lg text-sky-300 tabular-nums">
-                  {bestTime !== null ? formatTime(bestTime) : '--'}
-                </div>
-              </div>
-            </div>
-
-            {/* Standings Table */}
-            <div className="space-y-1.5 mb-5">
-              {hud.standings.map((s) => (
-                <div
-                  key={s.id}
-                  className={`flex items-center justify-between px-3 py-2 border text-sm ${
-                    s.isPlayer
-                      ? 'bg-amber-500/18 border-amber-400/70 text-white'
-                      : 'bg-white/4 border-white/10 text-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="font-display font-bold tabular-nums w-6 text-amber-400">
-                      #{s.rank}
-                    </span>
-                    <span className="font-semibold truncate">{s.name}</span>
-                  </div>
-                  <span className="font-display tabular-nums text-xs text-slate-300">
-                    {s.finishTime !== null ? formatTime(s.finishTime) : 'Racing…'}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex gap-2.5">
-              {hud.isMultiplayer ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    mpRef.current?.rematch();
-                    engineRef.current?.setMode('lobby');
-                    syncBodyState('lobby');
-                  }}
-                  className="hud-cut-sm flex-1 bg-amber-500 hover:bg-amber-400 text-[#0b1118] font-display font-bold uppercase tracking-wider py-3 cursor-pointer"
-                >
-                  Return to Lobby
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-start="true"
-                  onClick={() => handleStartOffline()}
-                  className="hud-cut-sm flex-1 flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 text-[#0b1118] font-display font-bold uppercase tracking-wider py-3 cursor-pointer"
-                >
-                  <Flag className="w-4 h-4" />
-                  Race Again
-                </button>
-              )}
-              {hud.hasReplay && (
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.startReplay('gameover')}
-                  className="hud-cut-sm flex items-center justify-center gap-1.5 bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 font-display font-bold uppercase tracking-wider px-4 py-3 cursor-pointer"
-                >
-                  <Film className="w-4 h-4" />
-                  Replay
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleOpenGarage}
-                className="hud-cut-sm bg-white/10 hover:bg-white/18 text-white font-display font-bold uppercase tracking-wider px-5 py-3 cursor-pointer"
-              >
-                Garage
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {hud.mode === 'gameover' && <ResultsMenu hud={hud} bestTime={bestTime} newRecord={newRecord}
+        onRaceAgain={() => handleStartOffline()} onReplay={() => engineRef.current?.startReplay('gameover')}
+        onGarage={handleOpenGarage} onTitle={() => { if (roomSnap) mpRef.current?.leaveRoom(); handleBackToTitle(); }}
+        onLobby={() => { mpRef.current?.rematch(); engineRef.current?.setMode('lobby'); syncBodyState('lobby'); }} />}
 
       {/* TRACK SELECTOR MODAL (Offline map selection) */}
       {mapModalOpen && (

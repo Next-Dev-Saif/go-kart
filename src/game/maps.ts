@@ -1,8 +1,8 @@
 import { WALL_HALF_WIDTH } from './trackMath';
 
-export type MapId = 'pinecrest' | 'cyberpunk' | 'volcano' | 'ice';
+export type MapId = 'pinecrest' | 'cyberpunk' | 'volcano' | 'ice' | 'air' | 'desert';
 
-export const MAP_IDS: readonly MapId[] = ['pinecrest', 'cyberpunk', 'volcano', 'ice'];
+export const MAP_IDS: readonly MapId[] = ['pinecrest', 'cyberpunk', 'volcano', 'ice', 'air', 'desert'];
 
 export type TrackObstacleKind =
   | 'laserGate'
@@ -10,7 +10,11 @@ export type TrackObstacleKind =
   | 'volcanoRock'
   | 'lavaGeyser'
   | 'iceBoulder'
-  | 'blackIce';
+  | 'blackIce'
+  | 'skyMine'
+  | 'gustRing'
+  | 'duneBoulder'
+  | 'dustDevil';
 
 export interface TrackObstacleDef {
   id: string;
@@ -39,7 +43,7 @@ export interface MapDef {
   hazardSummary: string;
   skyTopHex: string;
   skyHorizonHex: string;
-  difficulty: 'Classic' | 'Technical' | 'Brutal' | 'Slippery';
+  difficulty: 'Classic' | 'Technical' | 'Brutal' | 'Slippery' | 'Aerial' | 'Arid';
 }
 
 export const MAP_STORAGE_KEY = 'apex-ridge-selected-map-v1';
@@ -96,6 +100,32 @@ export const MAPS: Record<MapId, MapDef> = {
     skyTopHex: '#4f8ec9',
     skyHorizonHex: '#e0f2ff',
     difficulty: 'Slippery',
+  },
+  air: {
+    id: 'air',
+    name: 'Stratosphere Skyway',
+    subtitle: 'Balloon-Suspended Cloud Highway',
+    lengthLabel: '4.4 KM',
+    accentHex: '#0ea5e9',
+    badgeText: 'AIR',
+    bannerUrl: '/map_air_banner.svg',
+    hazardSummary: 'Hovering flight karts, storm tether mines & sky vortices',
+    skyTopHex: '#1d4ed8',
+    skyHorizonHex: '#e0f2fe',
+    difficulty: 'Aerial',
+  },
+  desert: {
+    id: 'desert',
+    name: 'Redrock Dunes',
+    subtitle: 'Scorching Canyon & Sandsea',
+    lengthLabel: '4.4 KM',
+    accentHex: '#eab308',
+    badgeText: 'DESERT',
+    bannerUrl: '/map_desert_banner.svg',
+    hazardSummary: 'Sweeping dust devils & terraced sandstone boulders',
+    skyTopHex: '#1d4ed8',
+    skyHorizonHex: '#fde68a',
+    difficulty: 'Arid',
   },
 };
 
@@ -193,6 +223,47 @@ const ICE_OBSTACLES: readonly TrackObstacleDef[] = [
   { id: 'ic-18', kind: 'iceBoulder', s: 4235, baseLat: 2.8, radius: 1.45 },
 ];
 
+const AIR_OBSTACLES: readonly TrackObstacleDef[] = [
+  { id: 'ai-1', kind: 'gustRing', s: 230, baseLat: -2.8, radius: 1.65 },
+  { id: 'ai-2', kind: 'skyMine', s: 415, baseLat: 0, radius: 1.5, sweepAmp: 3.6, sweepSpeed: 1.5, phase: 0.2 },
+  { id: 'ai-3', kind: 'gustRing', s: 640, baseLat: 3.0, radius: 1.65 },
+  { id: 'ai-4', kind: 'skyMine', s: 845, baseLat: 0, radius: 1.5, sweepAmp: 3.8, sweepSpeed: 1.65, phase: 1.5 },
+  { id: 'ai-5', kind: 'gustRing', s: 1080, baseLat: -2.5, radius: 1.7 },
+  { id: 'ai-6', kind: 'skyMine', s: 1320, baseLat: 2.6, radius: 1.45, sweepAmp: 2.2, sweepSpeed: 1.4, phase: 0.8 },
+  { id: 'ai-7', kind: 'gustRing', s: 1560, baseLat: 2.4, radius: 1.65 },
+  { id: 'ai-8', kind: 'skyMine', s: 1810, baseLat: 0, radius: 1.5, sweepAmp: 4.1, sweepSpeed: 1.7, phase: 2.3 },
+  { id: 'ai-9', kind: 'gustRing', s: 2050, baseLat: -3.1, radius: 1.65 },
+  { id: 'ai-10', kind: 'skyMine', s: 2310, baseLat: 0, radius: 1.5, sweepAmp: 3.9, sweepSpeed: 1.8, phase: 0.4 },
+  { id: 'ai-11', kind: 'gustRing', s: 2560, baseLat: 2.9, radius: 1.7 },
+  { id: 'ai-12', kind: 'skyMine', s: 2820, baseLat: -2.4, radius: 1.45, sweepAmp: 2.4, sweepSpeed: 1.55, phase: 1.9 },
+  { id: 'ai-13', kind: 'gustRing', s: 3090, baseLat: 0.3, radius: 1.65 },
+  { id: 'ai-14', kind: 'skyMine', s: 3360, baseLat: 0, radius: 1.5, sweepAmp: 4.0, sweepSpeed: 1.9, phase: 2.8 },
+  { id: 'ai-15', kind: 'gustRing', s: 3630, baseLat: -2.7, radius: 1.65 },
+  { id: 'ai-16', kind: 'skyMine', s: 3910, baseLat: 0, radius: 1.5, sweepAmp: 3.7, sweepSpeed: 1.75, phase: 1.1 },
+  { id: 'ai-17', kind: 'gustRing', s: 4160, baseLat: 2.6, radius: 1.65 },
+];
+
+const DESERT_OBSTACLES: readonly TrackObstacleDef[] = [
+  { id: 'ds-1', kind: 'duneBoulder', s: 225, baseLat: 3.1, radius: 1.55 },
+  { id: 'ds-2', kind: 'dustDevil', s: 405, baseLat: 0, radius: 1.85, sweepAmp: 3.7, sweepSpeed: 1.35, phase: 0.0 },
+  { id: 'ds-3', kind: 'duneBoulder', s: 610, baseLat: -3.2, radius: 1.55 },
+  { id: 'ds-4', kind: 'dustDevil', s: 825, baseLat: 0, radius: 1.85, sweepAmp: 3.9, sweepSpeed: 1.45, phase: 1.3 },
+  { id: 'ds-5', kind: 'duneBoulder', s: 1065, baseLat: 2.7, radius: 1.5 },
+  { id: 'ds-6', kind: 'dustDevil', s: 1310, baseLat: 0, radius: 1.9, sweepAmp: 4.0, sweepSpeed: 1.5, phase: 2.2 },
+  { id: 'ds-7', kind: 'duneBoulder', s: 1570, baseLat: -2.9, radius: 1.55 },
+  { id: 'ds-8', kind: 'duneBoulder', s: 1835, baseLat: 3.2, radius: 1.5 },
+  { id: 'ds-9', kind: 'dustDevil', s: 2040, baseLat: 0, radius: 1.85, sweepAmp: 4.1, sweepSpeed: 1.55, phase: 0.7 },
+  { id: 'ds-10', kind: 'duneBoulder', s: 2295, baseLat: -2.7, radius: 1.55 },
+  { id: 'ds-11', kind: 'dustDevil', s: 2545, baseLat: 0, radius: 1.9, sweepAmp: 3.8, sweepSpeed: 1.6, phase: 1.8 },
+  { id: 'ds-12', kind: 'duneBoulder', s: 2790, baseLat: 2.9, radius: 1.5 },
+  { id: 'ds-13', kind: 'dustDevil', s: 3060, baseLat: 0, radius: 1.85, sweepAmp: 4.2, sweepSpeed: 1.65, phase: 2.7 },
+  { id: 'ds-14', kind: 'duneBoulder', s: 3330, baseLat: -3.0, radius: 1.55 },
+  { id: 'ds-15', kind: 'dustDevil', s: 3610, baseLat: 0, radius: 1.9, sweepAmp: 4.0, sweepSpeed: 1.7, phase: 0.5 },
+  { id: 'ds-16', kind: 'duneBoulder', s: 3860, baseLat: 2.8, radius: 1.5 },
+  { id: 'ds-17', kind: 'dustDevil', s: 4085, baseLat: 0, radius: 1.85, sweepAmp: 3.6, sweepSpeed: 1.45, phase: 1.5 },
+  { id: 'ds-18', kind: 'duneBoulder', s: 4240, baseLat: -2.8, radius: 1.5 },
+];
+
 export function getMapObstacles(mapId: MapId): readonly TrackObstacleDef[] {
   switch (mapId) {
     case 'cyberpunk':
@@ -201,6 +272,10 @@ export function getMapObstacles(mapId: MapId): readonly TrackObstacleDef[] {
       return VOLCANO_OBSTACLES;
     case 'ice':
       return ICE_OBSTACLES;
+    case 'air':
+      return AIR_OBSTACLES;
+    case 'desert':
+      return DESERT_OBSTACLES;
     case 'pinecrest':
     default:
       return [];

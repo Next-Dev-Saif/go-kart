@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {
   BOOST_PADS,
   FINISH_S,
@@ -12,6 +13,8 @@ import {
   sampleTrack,
 } from './trackMath';
 import type { ProceduralTexturePack } from './textures';
+import { applyInFocusMaterial, type InFocusUniformState } from './inFocusShader';
+import type { SceneryLodHandle } from './focusScenery';
 import type { TrackObstacleDef } from './maps';
 
 export interface CrateMeshHandle {
@@ -19,6 +22,7 @@ export interface CrateMeshHandle {
   group: THREE.Group;
   core: THREE.Mesh;
   beacon: THREE.Mesh;
+  groundMarkers: THREE.Object3D[];
   respawnAt: number;
   baseY: number;
 }
@@ -55,6 +59,7 @@ export interface WorldHandles {
   lavaMats?: THREE.MeshStandardMaterial[];
   neonMats?: THREE.MeshBasicMaterial[];
   lighting?: WorldBiomeLighting;
+  sceneryLods?: SceneryLodHandle[];
   dispose: () => void;
 }
 
@@ -84,7 +89,7 @@ export function buildRibbonGeometry(
   for (let i = 0; i < TRACK_SAMPLES.length - 1; i++) {
     const a = TRACK_SAMPLES[i];
     const b = TRACK_SAMPLES[i + 1];
-    if (predicate && !(predicate(a.isBridge) && predicate(b.isBridge))) continue;
+    if (predicate && !predicate(a.isBridge)) continue;
 
     const axL = a.pos.x + a.right.x * leftOffset + a.up.x * yOffset;
     const ayL = a.pos.y + a.right.y * leftOffset + a.up.y * yOffset;
@@ -103,8 +108,11 @@ export function buildRibbonGeometry(
     const bzR = b.pos.z + b.right.z * rightOffset + b.up.z * yOffset;
 
     positions.push(axL, ayL, azL, axR, ayR, azR, bxL, byL, bzL, bxR, byR, bzR);
-    const v0 = a.s / uvRepeatLen;
-    const v1 = b.s / uvRepeatLen;
+    // Rebase both ends by the same whole tile. Large interpolated UVs lose
+    // texture precision on long downhill runs, especially at grazing angles.
+    const tile = Math.floor(a.s / uvRepeatLen);
+    const v0 = a.s / uvRepeatLen - tile;
+    const v1 = b.s / uvRepeatLen - tile;
     uvs.push(0, v0, 1, v0, 0, v1, 1, v1);
 
     indices.push(vertCursor, vertCursor + 1, vertCursor + 2, vertCursor + 1, vertCursor + 3, vertCursor + 2);
@@ -147,8 +155,11 @@ export function buildWallStripGeometry(
     pushP(b, yBottom);
     pushP(b, yTop);
 
-    const v0 = a.s / uvRepeatLen;
-    const v1 = b.s / uvRepeatLen;
+    // Rebase both ends by the same whole tile. Large interpolated UVs lose
+    // texture precision on long downhill runs, especially at grazing angles.
+    const tile = Math.floor(a.s / uvRepeatLen);
+    const v0 = a.s / uvRepeatLen - tile;
+    const v1 = b.s / uvRepeatLen - tile;
     uvs.push(0, v0, 1, v0, 0, v1, 1, v1);
 
     if (flipSide) indices.push(vc, vc + 1, vc + 2, vc + 1, vc + 3, vc + 2);
@@ -160,26 +171,6 @@ export function buildWallStripGeometry(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-// Sculpted irregular conifer foliage ring so pine trees look lush and organic, never plain smooth cones
-function buildOrganicBoughGeometry(radius: number, height: number, radialSegs = 12): THREE.BufferGeometry {
-  const geo = new THREE.ConeGeometry(radius, height, radialSegs, 3, false);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const r = Math.hypot(x, z);
-    if (r > 0.15) {
-      const ang = Math.atan2(z, x);
-      const lobe = 0.84 + 0.24 * Math.sin(ang * 5 + y * 1.4) + 0.12 * Math.cos(ang * 9);
-      const droop = (y < 0 ? -0.32 : -0.05) * (r / radius);
-      pos.setXYZ(i, x * lobe, y + droop, z * lobe);
-    }
-  }
   geo.computeVertexNormals();
   return geo;
 }
@@ -308,7 +299,10 @@ export function buildGantry(
   return g;
 }
 
-export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles {
+export function buildAlpineWorld(
+  textures: ProceduralTexturePack,
+  focusUniforms?: InFocusUniformState,
+): WorldHandles {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(d: T): T => {
@@ -335,7 +329,7 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
         varying vec3 vWorldDir;
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldDir = normalize(position);
+          vWorldDir = wp.xyz - cameraPosition;
           gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
@@ -347,13 +341,18 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
         uniform vec3 uSunColor;
         varying vec3 vWorldDir;
         void main() {
-          float h = clamp(vWorldDir.y, 0.0, 1.0);
+          vec3 skyDir = normalize(vWorldDir);
+          float h = clamp(skyDir.y, 0.0, 1.0);
           vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
           col = mix(col, uTopColor, smoothstep(0.22, 0.85, h));
-          float sunDot = max(dot(normalize(vWorldDir), uSunDir), 0.0);
+          float sunDot = max(dot(skyDir, uSunDir), 0.0);
           col += uSunColor * pow(sunDot, 420.0) * 0.92;
           col += uSunColor * pow(sunDot, 18.0) * 0.16;
+          float haze = exp(-h * 8.0) * pow(sunDot, 5.0);
+          col = mix(col, uSunColor, haze * 0.22);
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     }),
@@ -383,56 +382,9 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
     clouds.push(sp);
   }
 
-  // 3. Distant Rugged Snow-Capped Alpine Peaks Ring
-  const peakGeo = track(new THREE.ConeGeometry(240, 440, 12, 5));
-  const pPos = peakGeo.attributes.position;
-  const pColors = new Float32Array(pPos.count * 3);
-  const darkRock = new THREE.Color('#39434f');
-  const snowCol = new THREE.Color('#b4c4d4');
+  // 3. Shared scratch helpers for terrain and props (mountain massifs & focus-sphere forest added via focusScenery)
   const tmpCol = new THREE.Color();
-  for (let i = 0; i < pPos.count; i++) {
-    const x = pPos.getX(i);
-    const y = pPos.getY(i);
-    const z = pPos.getZ(i);
-    const crag = (Math.sin(x * 0.045) * Math.cos(z * 0.055) + Math.sin(y * 0.035)) * 32;
-    if (y < 200) pPos.setXYZ(i, x + crag * 0.85, y + Math.abs(crag) * 0.25, z + crag * 0.85);
-    const ridgeNoise = Math.sin(x * 0.06 + z * 0.05) * 18;
-    const snowT = Math.max(0, Math.min(1, (y - 78 + ridgeNoise) / 105));
-    tmpCol.copy(darkRock).lerp(snowCol, snowT);
-    pColors[i * 3] = tmpCol.r;
-    pColors[i * 3 + 1] = tmpCol.g;
-    pColors[i * 3 + 2] = tmpCol.b;
-  }
-  peakGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
-  peakGeo.computeVertexNormals();
-  const peakMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.rockMap,
-      roughness: 0.96,
-      metalness: 0.02,
-      envMapIntensity: 0.18,
-      vertexColors: true,
-    }),
-  );
-
-  const peakCount = 36;
-  const peaks = new THREE.InstancedMesh(peakGeo, peakMat, peakCount);
   const dummy = new THREE.Object3D();
-  for (let i = 0; i < peakCount; i++) {
-    const angle = (i / peakCount) * Math.PI * 2;
-    const radius = 2350 + rand() * 680;
-    const hScale = 1.05 + rand() * 1.35;
-    const wScale = 1.2 + rand() * 1.25;
-    dummy.position.set(Math.cos(angle) * radius, 110 * hScale - 20, -2180 + Math.sin(angle) * radius);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(wScale, hScale, wScale);
-    dummy.updateMatrix();
-    peaks.setMatrixAt(i, dummy.matrix);
-  }
-  peaks.instanceMatrix.needsUpdate = true;
-  peaks.computeBoundingSphere();
-  root.add(peaks);
 
   // 4. Photorealistic Alpine Terrain Mesh (with generated meadow tile + world-space square UVs + strict roadbed clearance)
   const segX = 112;
@@ -485,16 +437,20 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
   terrainGeo.computeVertexNormals();
 
   const terrainMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      map: textures.meadowMap,
-      bumpMap: textures.grassBump,
-      bumpScale: 0.48,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.16,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        map: textures.meadowMap,
+        bumpMap: textures.grassBump,
+        bumpScale: 0.48,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.22,
+      }),
+      focusUniforms,
+      { mode: 'meadow', slopeMoss: true },
+    ),
   );
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
@@ -522,16 +478,23 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
 
   // 5. Photorealistic Asphalt Road Ribbon + Crisp Layered Lane Markings Ribbon
   const asphaltMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.asphaltMap,
-      bumpMap: textures.asphaltBump,
-      bumpScale: 0.14,
-      color: 0xd0d4da,
-      roughness: 0.86,
-      metalness: 0.03,
-      envMapIntensity: 0.25,
-      side: THREE.DoubleSide,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshPhysicalMaterial({
+        map: textures.asphaltMap,
+        normalMap: textures.asphaltNormal,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughnessMap: textures.asphaltRough,
+        color: 0xd0d4da,
+        roughness: 0.84,
+        metalness: 0.04,
+        clearcoat: 0.12,
+        clearcoatRoughness: 0.42,
+        envMapIntensity: 0.42,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'asphalt', roadWear: true, strength: 1.1 },
+    ),
   );
   const roadGeo = track(
     buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12, (isBridge) => !isBridge),
@@ -541,16 +504,20 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
   root.add(roadMesh);
 
   const bridgeDeckMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.woodMap,
-      bumpMap: textures.woodBump,
-      bumpScale: 0.22,
-      color: 0xffffff,
-      roughness: 0.88,
-      metalness: 0.04,
-      envMapIntensity: 0.2,
-      side: THREE.DoubleSide,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.woodMap,
+        bumpMap: textures.woodBump,
+        bumpScale: 0.07,
+        color: 0xffffff,
+        roughness: 0.88,
+        metalness: 0.04,
+        envMapIntensity: 0.22,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'wood' },
+    ),
   );
   const bridgeDeck = new THREE.Mesh(
     track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.02, 10, (isBridge) => isBridge)),
@@ -582,12 +549,18 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
 
   // Thick concrete roadbed shoulders
   const bedMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.rockMap,
-      color: 0x9ca3af,
-      roughness: 0.94,
-      envMapIntensity: 0.16,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.rockMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        color: 0x9ca3af,
+        roughness: 0.94,
+        envMapIntensity: 0.18,
+      }),
+      focusUniforms,
+      { mode: 'rock', triplanar: true, slopeMoss: true },
+    ),
   );
   // Deep concrete retaining roadbed walls (-6.2m down so road always sits on a solid elevated shelf)
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.85, -6.2, 0.12, 14, false)), bedMat));
@@ -611,13 +584,19 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
 
   // Steel Highway Guardrails + Instanced Posts
   const railMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xbac2cc,
-      metalness: 0.72,
-      roughness: 0.34,
-      envMapIntensity: 0.65,
-      side: THREE.DoubleSide,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xbac2cc,
+        normalMap: textures.metalNormal,
+        roughnessMap: textures.metalRough,
+        metalness: 0.76,
+        roughness: 0.34,
+        envMapIntensity: 0.75,
+        side: THREE.DoubleSide,
+      }),
+      focusUniforms,
+      { mode: 'metal' },
+    ),
   );
   root.add(new THREE.Mesh(track(buildWallStripGeometry(-ROAD_HALF_WIDTH - 0.75, 0.4, 0.86, 12, true)), railMat));
   root.add(new THREE.Mesh(track(buildWallStripGeometry(ROAD_HALF_WIDTH + 0.75, 0.4, 0.86, 12, false)), railMat));
@@ -716,12 +695,18 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
 
   // 8. Landmark C: Carved Granite Mountain Tunnel (s = 1660–1895) with generous clearance outside guardrails
   const tunnelRockMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.rockMap,
-      color: 0x7c828a,
-      roughness: 0.95,
-      envMapIntensity: 0.14,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.rockMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        color: 0x7c828a,
+        roughness: 0.95,
+        envMapIntensity: 0.18,
+      }),
+      focusUniforms,
+      { mode: 'rock', triplanar: true },
+    ),
   );
   const tunnelLampMat = track(
     new THREE.MeshStandardMaterial({
@@ -764,10 +749,15 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
 
   const placeChalet = (s: number, lat: number, yawOff: number) => {
     const pos = roadToWorld(s, lat, -0.3);
-    const ch = buildAlpineChalet(woodMat, chaletStoneMat, chaletRoofMat, chaletWinMat, track);
-    ch.position.set(pos.x, getTerrainHeightAt(pos.x, pos.z) + 0.6, pos.z);
-    ch.rotation.y = yawOff;
-    root.add(ch);
+    const lod = new THREE.LOD();
+    lod.position.set(pos.x, getTerrainHeightAt(pos.x, pos.z) + 0.6, pos.z);
+    lod.rotation.y = yawOff;
+    const nearChalet = buildAlpineChalet(woodMat, chaletStoneMat, chaletRoofMat, chaletWinMat, track);
+    const farChalet = new THREE.Mesh(track(new THREE.BoxGeometry(11, 10, 8.6)), woodMat);
+    farChalet.position.y = 3.0;
+    lod.addLevel(nearChalet, 0);
+    lod.addLevel(farChalet, 120);
+    root.add(lod);
   };
   placeChalet(34, 18.5, -1.2);
   placeChalet(62, -19, 1.3);
@@ -799,89 +789,7 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
     root.add(sg);
   }
 
-  // 12. Lush Realistic Multi-Tier Alpine Pine Forest (strictly clear of roadbed & shoulders!)
-  const treePositions: Array<{ x: number; y: number; z: number; scale: number; tint: THREE.Color }> = [];
-  for (let i = 0; i < 1600 && treePositions.length < 620; i++) {
-    const sp = TRACK_SAMPLES[Math.floor(rand() * (TRACK_SAMPLES.length - 4))];
-    if (sp.isBridge || sp.isTunnel) continue;
-    const side = rand() > 0.5 ? 1 : -1;
-    const dist = ROAD_HALF_WIDTH + 10.5 + rand() * 94;
-    const tx = sp.pos.x + sp.right.x * side * dist;
-    const tz = sp.pos.z + sp.right.z * side * dist;
-    const { dist: checkDist, sample: checkSp } = getTrackDistanceToCenterline(tx, tz);
-    if (checkDist < ROAD_HALF_WIDTH + 9.5 || checkSp.isBridge || checkSp.isTunnel) continue;
-    const ty = getTerrainHeightAt(tx, tz);
-    if (ty < 136 && checkSp.isLakeView) continue; // keep trees out of lake!
-    const tint = new THREE.Color().setHSL(0.32 + (rand() - 0.5) * 0.07, 0.28 + rand() * 0.14, 0.52 + rand() * 0.2);
-    treePositions.push({ x: tx, y: ty, z: tz, scale: 0.85 + rand() * 0.85, tint });
-  }
-
-  const trunkGeo = track(new THREE.CylinderGeometry(0.28, 0.48, 4.2, 7));
-  const trunkMat = track(
-    new THREE.MeshStandardMaterial({ color: 0x3b2717, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.1 }),
-  );
-  const bough1Geo = track(buildOrganicBoughGeometry(3.1, 4.8, 12));
-  const bough2Geo = track(buildOrganicBoughGeometry(2.45, 4.4, 12));
-  const bough3Geo = track(buildOrganicBoughGeometry(1.75, 4.0, 10));
-  const bough4Geo = track(buildOrganicBoughGeometry(1.05, 3.2, 10));
-  const pineMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.pineFoliageMap,
-      color: 0xffffff,
-      roughness: 0.94,
-      metalness: 0.0,
-      envMapIntensity: 0.08,
-    }),
-  );
-
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePositions.length);
-  const b1 = new THREE.InstancedMesh(bough1Geo, pineMat, treePositions.length);
-  const b2 = new THREE.InstancedMesh(bough2Geo, pineMat, treePositions.length);
-  const b3 = new THREE.InstancedMesh(bough3Geo, pineMat, treePositions.length);
-  const b4 = new THREE.InstancedMesh(bough4Geo, pineMat, treePositions.length);
-  trunks.castShadow = true;
-  b1.castShadow = true;
-
-  treePositions.forEach((tp, idx) => {
-    const sc = tp.scale;
-    const yaw = rand() * Math.PI * 2;
-    dummy.position.set(tp.x, tp.y + 1.8 * sc, tp.z);
-    dummy.rotation.set(0, yaw, 0);
-    dummy.scale.setScalar(sc);
-    dummy.updateMatrix();
-    trunks.setMatrixAt(idx, dummy.matrix);
-
-    dummy.position.set(tp.x, tp.y + 4.2 * sc, tp.z);
-    dummy.updateMatrix();
-    b1.setMatrixAt(idx, dummy.matrix);
-    b1.setColorAt(idx, tp.tint.clone().multiplyScalar(0.82));
-
-    dummy.position.set(tp.x, tp.y + 6.5 * sc, tp.z);
-    dummy.rotation.y = yaw + 0.7;
-    dummy.updateMatrix();
-    b2.setMatrixAt(idx, dummy.matrix);
-    b2.setColorAt(idx, tp.tint.clone().multiplyScalar(0.95));
-
-    dummy.position.set(tp.x, tp.y + 8.6 * sc, tp.z);
-    dummy.rotation.y = yaw + 1.4;
-    dummy.updateMatrix();
-    b3.setMatrixAt(idx, dummy.matrix);
-    b3.setColorAt(idx, tp.tint.clone().multiplyScalar(1.06));
-
-    dummy.position.set(tp.x, tp.y + 10.6 * sc, tp.z);
-    dummy.rotation.y = yaw + 2.1;
-    dummy.updateMatrix();
-    b4.setMatrixAt(idx, dummy.matrix);
-    b4.setColorAt(idx, tp.tint.clone().multiplyScalar(1.16));
-  });
-  [trunks, b1, b2, b3, b4].forEach((m) => {
-    m.instanceMatrix.needsUpdate = true;
-    if (m.instanceColor) m.instanceColor.needsUpdate = true;
-    m.computeBoundingSphere();
-    root.add(m);
-  });
-
-  // 13. Rugged Photorealistic Granite Boulders
+  // 12. Roadside Granite Boulders (focus-sphere multi-branch pines & cliffs installed via installBiomeFocusScenery)
   const boulderGeo = track(new THREE.IcosahedronGeometry(1.75, 2));
   const bPos = boulderGeo.attributes.position;
   for (let i = 0; i < bPos.count; i++) {
@@ -893,13 +801,19 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
   }
   boulderGeo.computeVertexNormals();
   const boulderMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.rockMap,
-      color: 0xffffff,
-      roughness: 0.96,
-      metalness: 0.02,
-      envMapIntensity: 0.12,
-    }),
+    applyInFocusMaterial(
+      new THREE.MeshStandardMaterial({
+        map: textures.rockMap,
+        normalMap: textures.rockNormal,
+        roughnessMap: textures.rockRough,
+        color: 0xffffff,
+        roughness: 0.95,
+        metalness: 0.02,
+        envMapIntensity: 0.18,
+      }),
+      focusUniforms,
+      { mode: 'rock', triplanar: true, slopeMoss: true },
+    ),
   );
   const boulderCount = 240;
   const boulders = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderCount);
@@ -930,180 +844,8 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
   boulders.computeBoundingSphere();
   root.add(boulders);
 
-  // 14. Glowing Boost Pads
-  const boostPadMaterials: THREE.MeshStandardMaterial[] = [];
-  BOOST_PADS.forEach((pad) => {
-    const sp = sampleTrack(pad.s);
-    const pos = roadToWorld(pad.s, pad.lat, 0.05);
-    const tex = track(textures.boostPadMap.clone());
-    tex.needsUpdate = true;
-    const mat = track(
-      new THREE.MeshStandardMaterial({
-        map: tex,
-        emissiveMap: tex,
-        emissive: new THREE.Color(0xf59e0b),
-        emissiveIntensity: 0.85,
-        roughness: 0.3,
-        metalness: 0.25,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
-    );
-    boostPadMaterials.push(mat);
-
-    const mesh = new THREE.Mesh(track(new THREE.PlaneGeometry(pad.width, pad.length)), mat);
-    mesh.position.set(pos.x, pos.y, pos.z);
-    mesh.quaternion.setFromRotationMatrix(
-      new THREE.Matrix4().makeBasis(
-        new THREE.Vector3(sp.right.x, sp.right.y, sp.right.z),
-        new THREE.Vector3(sp.up.x, sp.up.y, sp.up.z),
-        new THREE.Vector3(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
-      ),
-    );
-    mesh.rotateX(-Math.PI / 2);
-    root.add(mesh);
-  });
-
-  // 15. Detailed Tactical Armored Weapon Supply Crates with Gyro Energy Rings & Beacons
-  const crates: CrateMeshHandle[] = [];
-  const crateFrameGeo = track(new THREE.BoxGeometry(1.46, 1.46, 1.46));
-  const crateFrameMat = track(
-    new THREE.MeshStandardMaterial({
-      map: textures.cratePanelMap,
-      bumpMap: textures.cratePanelMap,
-      bumpScale: 0.045,
-      emissiveMap: textures.cratePanelMap,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.55,
-      metalness: 0.65,
-      roughness: 0.34,
-    }),
-  );
-  const crateCornerMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x1a2029,
-      map: textures.brushedMetalMap,
-      metalness: 0.88,
-      roughness: 0.28,
-    }),
-  );
-  const railHGeo = track(new THREE.BoxGeometry(1.58, 0.14, 0.14));
-  const railVGeo = track(new THREE.BoxGeometry(0.14, 1.56, 0.14));
-  const railZGeo = track(new THREE.BoxGeometry(0.14, 0.14, 1.58));
-  const gyroRingGeo = track(new THREE.TorusGeometry(1.22, 0.045, 10, 32));
-  const gyroRingMat = track(
-    new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  const groundPadGeo = track(new THREE.RingGeometry(0.95, 1.25, 28));
-  const groundPadMat = track(
-    new THREE.MeshBasicMaterial({
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    }),
-  );
-  const beaconGeo = track(new THREE.CylinderGeometry(0.24, 0.92, 6.8, 12, 1, true));
-  const beaconMat = track(
-    new THREE.MeshBasicMaterial({
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.13,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  const crateShadowGeo = track(new THREE.PlaneGeometry(2.35, 2.35));
-  const crateShadowMat = track(
-    new THREE.MeshBasicMaterial({
-      map: textures.contactShadowMap,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-    }),
-  );
-
-  WEAPON_CRATES.forEach((def) => {
-    const sp = sampleTrack(def.s);
-    const groundPos = roadToWorld(def.s, def.lat, 0.04);
-    const group = new THREE.Group();
-    group.position.set(groundPos.x, groundPos.y + 1.28, groundPos.z);
-
-    // Core armored hazard crate body
-    group.add(new THREE.Mesh(crateFrameGeo, crateFrameMat));
-
-    // Reinforced titanium bumper cage around edges
-    for (const sy of [-0.72, 0.72]) {
-      for (const sz of [-0.72, 0.72]) {
-        const barH = new THREE.Mesh(railHGeo, crateCornerMat);
-        barH.position.set(0, sy, sz);
-        group.add(barH);
-      }
-      for (const sx of [-0.72, 0.72]) {
-        const barZ = new THREE.Mesh(railZGeo, crateCornerMat);
-        barZ.position.set(sx, sy, 0);
-        group.add(barZ);
-      }
-    }
-    for (const sx of [-0.72, 0.72]) {
-      for (const sz of [-0.72, 0.72]) {
-        const barV = new THREE.Mesh(railVGeo, crateCornerMat);
-        barV.position.set(sx, 0, sz);
-        group.add(barV);
-      }
-    }
-
-    // Spinning holographic containment gyro ring (stored in `core` for animation)
-    const core = new THREE.Mesh(gyroRingGeo, gyroRingMat);
-    core.rotation.x = Math.PI * 0.35;
-    group.add(core);
-    root.add(group);
-
-    // Faint vertical pickup light column
-    const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-    beacon.position.set(groundPos.x, groundPos.y + 3.4, groundPos.z);
-    root.add(beacon);
-
-    // Ground glow pad + soft shadow
-    const padBasis = new THREE.Matrix4().makeBasis(
-      new THREE.Vector3(sp.right.x, sp.right.y, sp.right.z),
-      new THREE.Vector3(sp.up.x, sp.up.y, sp.up.z),
-      new THREE.Vector3(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
-    );
-    const padRing = new THREE.Mesh(groundPadGeo, groundPadMat);
-    padRing.position.set(groundPos.x, groundPos.y + 0.045, groundPos.z);
-    padRing.quaternion.setFromRotationMatrix(padBasis);
-    padRing.rotateX(-Math.PI / 2);
-    root.add(padRing);
-
-    const sh = new THREE.Mesh(crateShadowGeo, crateShadowMat);
-    sh.position.set(groundPos.x, groundPos.y + 0.025, groundPos.z);
-    sh.quaternion.setFromRotationMatrix(padBasis);
-    sh.rotateX(-Math.PI / 2);
-    root.add(sh);
-
-    crates.push({
-      index: def.index,
-      group,
-      core,
-      beacon,
-      respawnAt: 0,
-      baseY: groundPos.y + 1.28,
-    });
-  });
+  // Every biome uses one pickup/boost factory to preserve model and index parity.
+  const { boostPadMaterials, crates } = buildSharedBoostPadsAndCrates(root, textures, track);
 
   return {
     root,
@@ -1118,7 +860,7 @@ export function buildAlpineWorld(textures: ProceduralTexturePack): WorldHandles 
       fogDensity: 0.00042,
       hemiSky: 0xaad2f5,
       hemiGround: 0x3b482e,
-      hemiIntensity: 0.62,
+      hemiIntensity: 1.08,
       dirColor: 0xffeed0,
       dirIntensity: 1.95,
       rimColor: 0x9ecbff,
@@ -1174,7 +916,7 @@ export function buildSharedBoostPadsAndCrates(
   });
 
   const crates: CrateMeshHandle[] = [];
-  const crateFrameGeo = track(new THREE.BoxGeometry(1.46, 1.46, 1.46));
+  const crateFrameGeo = track(new RoundedBoxGeometry(1.46, 1.46, 1.46, 2, 0.1));
   const crateFrameMat = track(
     new THREE.MeshStandardMaterial({
       map: textures.cratePanelMap,
@@ -1182,28 +924,36 @@ export function buildSharedBoostPadsAndCrates(
       bumpScale: 0.045,
       emissiveMap: textures.cratePanelMap,
       emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.62,
+      emissiveIntensity: 0.18,
       metalness: 0.65,
-      roughness: 0.34,
+      roughness: 0.5,
     }),
   );
   const crateCornerMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x1a2029,
       map: textures.brushedMetalMap,
+      normalMap: textures.metalNormal,
+      roughnessMap: textures.metalRough,
       metalness: 0.88,
       roughness: 0.28,
     }),
   );
+  const lidGasket = track(new RoundedBoxGeometry(1.48, 0.036, 1.48, 2, 0.014));
+  const latchGeo = track(new RoundedBoxGeometry(0.14, 0.21, 0.065, 2, 0.018));
+  const latchMat = track(new THREE.MeshStandardMaterial({
+    color: 0xb6d9ca, map: textures.brushedMetalMap, normalMap: textures.metalNormal,
+    roughnessMap: textures.metalRough, metalness: 0.62, roughness: 0.62,
+  }));
   const railHGeo = track(new THREE.BoxGeometry(1.58, 0.14, 0.14));
   const railVGeo = track(new THREE.BoxGeometry(0.14, 1.56, 0.14));
   const railZGeo = track(new THREE.BoxGeometry(0.14, 0.14, 1.58));
-  const gyroRingGeo = track(new THREE.TorusGeometry(1.22, 0.045, 10, 32));
+  const gyroRingGeo = track(new THREE.TorusGeometry(1.08, 0.022, 8, 28));
   const gyroRingMat = track(
     new THREE.MeshBasicMaterial({
       color: ringHex,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.44,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
@@ -1213,7 +963,7 @@ export function buildSharedBoostPadsAndCrates(
     new THREE.MeshBasicMaterial({
       color: accentHex,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.28,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -1222,12 +972,12 @@ export function buildSharedBoostPadsAndCrates(
       polygonOffsetUnits: -2,
     }),
   );
-  const beaconGeo = track(new THREE.CylinderGeometry(0.24, 0.92, 6.8, 12, 1, true));
+  const beaconGeo = track(new THREE.CylinderGeometry(0.16, 0.56, 3.6, 10, 1, true));
   const beaconMat = track(
     new THREE.MeshBasicMaterial({
       color: accentHex,
       transparent: true,
-      opacity: 0.15,
+      opacity: 0.055,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -1247,8 +997,19 @@ export function buildSharedBoostPadsAndCrates(
     const sp = sampleTrack(def.s);
     const groundPos = roadToWorld(def.s, def.lat, 0.04);
     const group = new THREE.Group();
-    group.position.set(groundPos.x, groundPos.y + 1.28, groundPos.z);
-    group.add(new THREE.Mesh(crateFrameGeo, crateFrameMat));
+    group.position.set(groundPos.x, groundPos.y + 1.05, groundPos.z);
+    group.userData.pickup = true;
+    const shell = new THREE.Mesh(crateFrameGeo, crateFrameMat);
+    shell.castShadow = true;
+    group.add(shell);
+    const gasket = new THREE.Mesh(lidGasket, crateCornerMat);
+    gasket.position.y = 0.42;
+    group.add(gasket);
+    for (const side of [-1, 1]) {
+      const latch = new THREE.Mesh(latchGeo, latchMat);
+      latch.position.set(side * 0.43, 0.42, 0.75);
+      group.add(latch);
+    }
     for (const sy of [-0.72, 0.72]) {
       for (const sz of [-0.72, 0.72]) {
         const barH = new THREE.Mesh(railHGeo, crateCornerMat);
@@ -1274,7 +1035,7 @@ export function buildSharedBoostPadsAndCrates(
     root.add(group);
 
     const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-    beacon.position.set(groundPos.x, groundPos.y + 3.4, groundPos.z);
+    beacon.position.set(groundPos.x, groundPos.y + 1.8, groundPos.z);
     root.add(beacon);
 
     const padBasis = new THREE.Matrix4().makeBasis(
@@ -1299,8 +1060,9 @@ export function buildSharedBoostPadsAndCrates(
       group,
       core,
       beacon,
+      groundMarkers: [padRing, sh],
       respawnAt: 0,
-      baseY: groundPos.y + 1.28,
+      baseY: groundPos.y + 1.05,
     });
   });
 

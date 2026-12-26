@@ -12,29 +12,33 @@ import {
 import { FINISH_S, START_S, TRACK_TOTAL_LENGTH, WALL_HALF_WIDTH } from './trackMath';
 
 describe('Multi-map catalog & obstacles', () => {
-  it('defines all four maps with identical 4.4km course length label', () => {
-    assert.deepEqual(MAP_IDS, ['pinecrest', 'cyberpunk', 'volcano', 'ice']);
+  it('defines all six maps with identical 4.4km course length label', () => {
+    assert.deepEqual(MAP_IDS, ['pinecrest', 'cyberpunk', 'volcano', 'ice', 'air', 'desert']);
     assert.ok(FINISH_S - START_S > 4000 && TRACK_TOTAL_LENGTH > 4300);
     for (const id of MAP_IDS) {
       const m = MAPS[id];
       assert.equal(m.id, id);
       assert.equal(m.lengthLabel, '4.4 KM');
       assert.ok(m.name.length > 0);
-      assert.ok(m.bannerUrl.startsWith('/src/assets/images/'));
+      assert.ok(m.bannerUrl.startsWith('/src/assets/images/') || m.bannerUrl.startsWith('/map_'));
     }
   });
 
   it('pickRandomMapId deterministically covers all maps', () => {
     assert.equal(pickRandomMapId(() => 0.0), 'pinecrest');
-    assert.equal(pickRandomMapId(() => 0.26), 'cyberpunk');
-    assert.equal(pickRandomMapId(() => 0.55), 'volcano');
-    assert.equal(pickRandomMapId(() => 0.99), 'ice');
+    assert.equal(pickRandomMapId(() => 0.2), 'cyberpunk');
+    assert.equal(pickRandomMapId(() => 0.4), 'volcano');
+    assert.equal(pickRandomMapId(() => 0.55), 'ice');
+    assert.equal(pickRandomMapId(() => 0.75), 'air');
+    assert.equal(pickRandomMapId(() => 0.99), 'desert');
     assert.equal(isValidMapId('cyberpunk'), true);
+    assert.equal(isValidMapId('air'), true);
+    assert.equal(isValidMapId('desert'), true);
     assert.equal(isValidMapId('unknown'), false);
   });
 
   it('places every themed map obstacle inside track length and lateral road bounds', () => {
-    for (const mapId of ['cyberpunk', 'volcano', 'ice'] as const) {
+    for (const mapId of ['cyberpunk', 'volcano', 'ice', 'air', 'desert'] as const) {
       const obs = getMapObstacles(mapId);
       assert.ok(obs.length >= 12, `${mapId} should have rich obstacle density`);
       for (const o of obs) {

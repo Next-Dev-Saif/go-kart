@@ -24,6 +24,17 @@ test('track runs downhill continuously from start to finish (~4.4km)', () => {
   assert.ok(TRACK_TOTAL_LENGTH > FINISH_S, 'Track needs runoff past finish');
 });
 
+test('track features both genuine uphill climbs and steep downhill plunges across the pass', () => {
+  let maxSlope = -Infinity;
+  let minSlope = Infinity;
+  for (const sp of TRACK_SAMPLES) {
+    if (sp.slope > maxSlope) maxSlope = sp.slope;
+    if (sp.slope < minSlope) minSlope = sp.slope;
+  }
+  assert.ok(maxSlope > 0.04, `Expected noticeable uphill climb (maxSlope=${maxSlope.toFixed(3)})`);
+  assert.ok(minSlope < -0.1, `Expected steep downhill plunge (minSlope=${minSlope.toFixed(3)})`);
+});
+
 test('track frame vectors are orthogonal unit vectors', () => {
   const sp = sampleTrack(960);
   const tLen = Math.hypot(sp.tangent.x, sp.tangent.y, sp.tangent.z);

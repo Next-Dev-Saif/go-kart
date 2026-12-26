@@ -1,0 +1,18 @@
+CC0 1.0 Universal (Public Domain) Voice & Vocal Assets
+
+All audio clips in this directory were sourced under CC0 1.0 Universal
+(https://creativecommons.org/publicdomain/zero/1.0/) and encoded/normalized
+with ffmpeg for low-latency web playback:
+
+1. Voiceover Pack #1 (f_*.mp3, m_*.mp3 spoken lines)
+   - Author: Kenney (https://kenney.nl) / OpenGameArt
+   - Voices: Giselle (Female), Jeffrey M. Smith (Male)
+   - License: CC0 1.0 Universal
+
+2. Female Hurt Grunts & Groans (f_hurt_1.mp3 .. f_hurt_7.mp3)
+   - Author: AuraVoice / Nocturnal_Vanguard (OpenGameArt)
+   - License: CC0 1.0 Universal
+
+3. Male Grunt / Yelling Sounds (m_hurt_1..6.mp3, m_yell_1..6.mp3)
+   - Author: HaelDB (OpenGameArt)
+   - License: CC0 1.0 Universal
