@@ -1,0 +1,6 @@
+{
+  "name": "Apex Ridge",
+  "description": "3D downhill alpine kart racing game with customizable karts, unique character abilities, track weapons, AI opponents, and live WebSocket multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
