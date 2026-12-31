@@ -20,6 +20,8 @@ function connect(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
 /** The imported seated boots are one rigid mesh. Use articulated legs only on the grid. */
 function walkingRig(kart: KartRig, passenger: boolean, joint: THREE.BufferGeometry,
   sleeve: THREE.BufferGeometry, shadow: THREE.MeshBasicMaterial, disc: THREE.BufferGeometry) {
+  const avatar = passenger ? kart.rearAvatar : kart.driverAvatar;
+  const feet = [new THREE.Vector3(), new THREE.Vector3()];
   const body = passenger ? kart.gunnerGroup : kart.driverGroup;
   const arms = passenger ? kart.gunnerArms : kart.driverArms;
   const seated = body.getObjectByName('seatedLegs')!;
@@ -63,7 +65,7 @@ function walkingRig(kart: KartRig, passenger: boolean, joint: THREE.BufferGeomet
     const crouch = ease(age, 1.28, 1.46) * (1 - ease(age, 1.46, 1.61));
     const settle = Math.sin(Math.PI * THREE.MathUtils.clamp((age - 2.31) / 0.15, 0, 1));
     const bounce = reduced ? 0 : 0.033 * Math.sin(phase) ** 2 * stride;
-    const standing = (0.535 + bounce - crouch * 0.11) * scale;
+    const standing = ((avatar?.standingHeight ?? 0.535) + bounce - crouch * 0.11) * scale;
     const distance = mix(passenger ? 3.86 : 3.58, 1.45, walk);
     const offset = passenger ? 0.46 : -0.32;
     body.position.set(outside * distance * (1 - travel),
@@ -77,7 +79,7 @@ function walkingRig(kart: KartRig, passenger: boolean, joint: THREE.BufferGeomet
     shade.scale.setScalar(scale * (1 - arc * 0.45));
     shade.visible = travel < 0.48;
     seated.visible = jump >= 0.78;
-    legs.visible = !seated.visible;
+    legs.visible = !avatar && !seated.visible;
 
     for (const { thigh, shin, knee, shoe, hip, arm } of limbs) {
       // Each planted foot travels backwards relative to the pelvis at walking speed.
@@ -89,6 +91,7 @@ function walkingRig(kart: KartRig, passenger: boolean, joint: THREE.BufferGeomet
       const strideLength = ((passenger ? 3.86 : 3.58) - 1.45) / (6 * scale);
       ankle.set(hip.x, mix(0.077 - standing / scale + lift * 0.135 * stride, -0.04, tuck),
         mix(reach * strideLength, passenger ? -0.2 : -0.32, tuck));
+      feet[arm.side < 0 ? 0 : 1].copy(ankle);
       delta.subVectors(ankle, hip);
       const fold = Math.sqrt(Math.max(0.0005, 0.278 ** 2 - delta.lengthSq() * 0.25));
       delta.normalize();
@@ -104,6 +107,7 @@ function walkingRig(kart: KartRig, passenger: boolean, joint: THREE.BufferGeomet
         -0.045 - reach * 0.4 - 0.15 * arc).lerp(arm.glove.position, ease(jump, 0.53, 1));
       poseArm(arm, hand, 0.36 * (1 - travel));
     }
+    avatar?.sync(seated.visible ? undefined : feet);
   }
   return { pose, restore, dispose() { restore(); legs.removeFromParent(); shade.removeFromParent(); } };
 }

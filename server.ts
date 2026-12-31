@@ -20,7 +20,7 @@ import {
   type ServerMessage,
   type ServerRoom,
 } from './src/game/protocol.ts';
-import { isValidMapId, pickRandomMapId } from './src/game/maps.ts';
+import { isValidMapId, newYearEdition, pickRandomMapId } from './src/game/maps.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
@@ -93,6 +93,13 @@ function detachClientFromRoom(conn: ClientConn): void {
 
 function startRoomCountdown(room: ServerRoom): void {
   clearRoomCountdown(room.code);
+  room.edition = newYearEdition();
+  if (room.mapId === 'horizon' && !room.edition) {
+    room.mapId = 'pinecrest';
+    broadcastSnapshot(room.code);
+    broadcast(room.code, { type: 'room:error', message: 'The New Year event ended. Pinecrest Pass is selected.' });
+    return;
+  }
   room.phase = 'countdown';
   room.countdownRemaining = gridDuration(room.players.size) + LIGHTS_SECONDS;
   const startAt = Date.now() + room.countdownRemaining * 1000;
@@ -156,7 +163,9 @@ wss.on('connection', (ws) => {
         detachClientFromRoom(conn);
         const code = generateRoomCode(new Set(rooms.keys()));
         const room = createRoom(code, playerId, msg.name, msg.customization);
-        if (isValidMapId(msg.mapId)) room.mapId = msg.mapId;
+        if (isValidMapId(msg.mapId)) {
+          room.mapId = msg.mapId === 'horizon' && !newYearEdition() ? 'pinecrest' : msg.mapId;
+        }
         rooms.set(code, room);
         conn.roomCode = code;
         send(ws, { type: 'room:snapshot', snapshot: toRoomSnapshot(room) });
@@ -208,6 +217,10 @@ wss.on('connection', (ws) => {
         const room = conn.roomCode && rooms.get(conn.roomCode);
         if (!room || room.hostId !== playerId || room.phase !== 'lobby') return;
         if (msg.mapId !== undefined && !isValidMapId(msg.mapId)) return;
+        if (msg.mapId === 'horizon' && !newYearEdition()) {
+          send(ws, { type: 'room:error', message: 'Midnight Horizon is available Dec 26 – Jan 7 UTC.' });
+          return;
+        }
         room.mapId = msg.mapId;
         broadcastSnapshot(room.code);
         break;
@@ -231,6 +244,7 @@ wss.on('connection', (ws) => {
         room.countdownRemaining = 0;
         room.raceStartAt = null;
         room.mapId = undefined;
+        room.edition = undefined;
         for (const p of room.players.values()) {
           p.finished = false;
           p.finishTime = null;

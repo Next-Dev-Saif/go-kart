@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CHARACTERS, DEFAULT_CUSTOMIZATION } from './catalog';
 import { createRacerEntity } from './physics';
-import { RACE_TUNING, steeringAngles, wheelRotation } from './raceTuning';
+import { RACE_TUNING, REAR_GRIP, steeringAngles, wheelRotation } from './raceTuning';
 import { chooseGesture, gestureWeight, isGestureEvent, type GestureContext, type GestureEvent } from './gestures';
 import { DriverDirector } from './driverDirector';
 import { buildKartRig } from './kartModel';
@@ -189,7 +189,7 @@ test('passenger grips the rails in turns and twists above the hips during throws
   r.steer = 0.85;
   animateDriver(rig, r, 1);
   for (const arm of rig.gunnerArms) {
-    const grip = rig.bodyGroup.localToWorld(new THREE.Vector3(arm.side * 0.23, 0.74, 0.61));
+    const grip = rig.bodyGroup.localToWorld(new THREE.Vector3(arm.side * REAR_GRIP.x, REAR_GRIP.y, REAR_GRIP.z));
     assert.ok(grip.distanceTo(arm.glove.getWorldPosition(new THREE.Vector3())) < 1e-6);
   }
   const foot = new THREE.Vector3(0.134, -0.117, -0.298);

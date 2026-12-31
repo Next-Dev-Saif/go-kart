@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 264" width="800" height="264">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0c1234"/><stop offset=".48" stop-color="#564076"/><stop offset=".69" stop-color="#fa9975"/><stop offset="1" stop-color="#202b53"/>
+    </linearGradient>
+    <linearGradient id="road" x2="0" y2="1"><stop stop-color="#a69bbe"/><stop offset="1" stop-color="#111d39"/></linearGradient>
+    <pattern id="city" width="106" height="116" patternUnits="userSpaceOnUse">
+      <path fill="#1a1c42" d="M0 116V58h13V41h7V25h2v16h10v36h9V60h19v30h6V18h20v53h8V54h12v62Z"/>
+      <path stroke="#ffce88" stroke-width="5" stroke-dasharray="2 6" d="M19 48v45M26 56v38M72 23v72M80 29v60M47 68v21M98 63v26"/>
+    </pattern>
+    <g id="fan" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M0-5Q-2-37 0-61M3-11Q17-43 25-50M6-4Q28-34 43-32M10-3Q40-20 56-14"/>
+    </g>
+    <g id="burst">
+      <use href="#fan"/><use href="#fan" transform="rotate(90)"/><use href="#fan" transform="rotate(180)"/><use href="#fan" transform="rotate(270)"/>
+      <circle r="67" stroke="currentColor" stroke-width="3" stroke-dasharray="2 9" fill="none"/>
+      <circle r="4" fill="#fffbe2"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h800v264H0z"/>
+  <circle cx="426" cy="144" r="32" fill="#ffdeae"/>
+  <use href="#burst" transform="translate(221 79)" color="#ffcf79"/>
+  <use href="#burst" transform="translate(582 94) scale(.78)" color="#94deff"/>
+  <use href="#burst" transform="translate(673 53) scale(.54)" color="#ffce83"/>
+  <path fill="url(#city)" d="M0 116h800v116H0z"/>
+  <path fill="#33345b" d="M0 180Q145 147 261 211T540 197Q698 164 800 185V264H0Z"/>
+  <path d="M414 154C687 181 383 178 274 264H656C553 200 748 166 414 154Z" fill="url(#road)" stroke="#79edff" stroke-width="5"/>
+  <path d="M420 155C674 175 431 186 449 264" stroke="#ffdc9b" stroke-width="4" stroke-dasharray="30 10" fill="none"/>
+</svg>

@@ -3,12 +3,18 @@ import {
   Camera,
   Crosshair,
   Flame,
+  Gauge,
   Ghost,
+  Info,
+  PackagePlus,
   Pause,
   RotateCcw,
   Shield,
+  ShieldAlert,
   Skull,
   Snowflake,
+  Sparkles,
+  Timer,
   Volume2,
   VolumeX,
   Zap,
@@ -19,8 +25,18 @@ import type { HudSnapshot } from '../../../game/GameEngine';
 import { MAPS } from '../../../game/maps';
 import { formatRaceTime } from '../../../utils/raceFormat';
 import { AbilityIcon, WeaponIcon } from '../../GameIcons';
+import { AbilityBurst } from './AbilityBurst';
+import { TutorialRaceHud } from './TutorialRaceHud';
 import { Minimap } from '../../Minimap';
 import { VoiceCalloutPill } from '../../core/VoiceCalloutPill';
+import {
+  AbilityChargeRing,
+  CountdownGantryVector,
+  PositionCrestVector,
+  SectorChevronBar,
+  TachometerGauge,
+  WeaponReticleFrame,
+} from '../../core/HudVectors';
 
 const WEAPON_ICON_IDS = new Set<WeaponId>([
   'rocket',
@@ -44,6 +60,26 @@ const ABILITY_ICON_IDS = new Set<AbilityId>([
   'cryoNova',
 ]);
 
+function BannerToneBadge({ tone }: { tone: HudSnapshot['bannerTone'] }) {
+  switch (tone) {
+    case 'boost':
+      return <Flame size={20} strokeWidth={2.3} aria-hidden="true" />;
+    case 'warn':
+      return <AlertTriangle size={20} strokeWidth={2.3} aria-hidden="true" />;
+    case 'hit':
+      return <ShieldAlert size={20} strokeWidth={2.3} aria-hidden="true" />;
+    case 'info':
+    default:
+      return <Info size={20} strokeWidth={2.3} aria-hidden="true" />;
+  }
+}
+
+const BANNER_TONE_LABEL: Record<HudSnapshot['bannerTone'], string> = {
+  boost: 'BOOST',
+  warn: 'CAUTION',
+  hit: 'IMPACT',
+  info: 'RACE STATUS',
+};
 function CombatActionIcon({ item }: { item: CombatFeedItem }) {
   if (item.outcome === 'blocked') return <Shield size={13} strokeWidth={2.5} />;
   if (item.outcome === 'phased') return <Ghost size={13} strokeWidth={2.4} />;
@@ -52,15 +88,23 @@ function CombatActionIcon({ item }: { item: CombatFeedItem }) {
   return <Skull size={13} strokeWidth={2.4} />;
 }
 
-function CombatSourceIcon({ source }: { source: CombatBroadcastSource }) {
+function CombatSourceIcon({
+  source,
+  weaponThumbnails,
+  abilityThumbnails,
+}: {
+  source: CombatBroadcastSource;
+  weaponThumbnails: Record<string, string>;
+  abilityThumbnails: Record<string, string>;
+}) {
   if (WEAPON_ICON_IDS.has(source as WeaponId)) {
-    return <WeaponIcon id={source as WeaponId} className="cf-svg-icon" />;
+    return <WeaponIcon id={source as WeaponId} thumbUrl={weaponThumbnails[source]} className="cf-svg-icon" />;
   }
   if (ABILITY_ICON_IDS.has(source as AbilityId)) {
-    return <AbilityIcon id={source as AbilityId} className="cf-svg-icon" />;
+    return <AbilityIcon id={source as AbilityId} thumbUrl={abilityThumbnails[source]} className="cf-svg-icon" />;
   }
   if (source === 'caltrop') {
-    return <AbilityIcon id="cloakSpike" className="cf-svg-icon" />;
+    return <AbilityIcon id="cloakSpike" thumbUrl={abilityThumbnails.cloakSpike} className="cf-svg-icon" />;
   }
   if (source === 'iceBoulder' || source === 'blackIce') {
     return <Snowflake size={14} strokeWidth={2.4} />;
@@ -80,34 +124,50 @@ function CombatSourceIcon({ source }: { source: CombatBroadcastSource }) {
 export interface RaceHudProps {
   hud: HudSnapshot;
   characterId: string;
+  weaponThumbnails?: Record<string, string>;
+  abilityThumbnails?: Record<string, string>;
   onToggleMute: () => void;
   onCycleCamera: () => void;
   onPause: () => void;
   onRestart: () => void;
   onTriggerAbility: () => void;
   onTriggerWeapon: () => void;
+  onTutorialSkipDrill?: () => void;
+  onTutorialExitToMenu?: () => void;
+  onTutorialStartRealRace?: () => void;
 }
 
-/** Minimalist frosted-glass telemetry perimeter leaving the racing line clear. */
+/** Immersive vector telemetry HUD with authentic 3D weapon & ability renders. */
 export function RaceHud({
   hud,
   characterId,
+  weaponThumbnails = {},
+  abilityThumbnails = {},
   onToggleMute,
   onCycleCamera,
   onPause,
   onRestart,
   onTriggerAbility,
   onTriggerWeapon,
+  onTutorialSkipDrill,
+  onTutorialExitToMenu,
+  onTutorialStartRealRace,
 }: RaceHudProps) {
-  const driver = getCharacter(characterId as CharacterId);
+  const activeDriverId = (hud.tutorial?.active && hud.tutorial.drill.characterId) || (characterId as CharacterId);
+  const driver = getCharacter(activeDriverId);
   const item = hud.heldWeapon ? getWeapon(hud.heldWeapon) : null;
   const reveal = hud.pickupReveal ? getWeapon(hud.pickupReveal.weaponId) : null;
   const ready = hud.abilityCooldown <= 0.05;
+  const urgent = hud.bannerTone === 'hit' || hud.bannerTone === 'warn';
   const racing = hud.mode === 'playing';
   const charge = Math.max(0, Math.min(1, 1 - hud.abilityCooldown / Math.max(1, hud.abilityMaxCooldown)));
+  const driftReady = hud.driftCharge >= 0.72;
 
   return (
-    <section className="race-hud" aria-label="Race instruments">
+    <section className="race-hud" data-midnight={hud.currentMapId === 'horizon' && !!hud.edition} aria-label="Race instruments">
+      {racing && hud.abilityCue && (
+        <AbilityBurst key={hud.abilityCue.startedAt} cue={hud.abilityCue} time={hud.raceTime} abilityThumbnails={abilityThumbnails} />
+      )}
       <div className="hud-topline">
         <div className="race-classification">
           <div className="classification-number">
@@ -115,10 +175,16 @@ export function RaceHud({
             <span>/{String(hud.totalRacers).padStart(2, '0')}</span>
           </div>
           <div className="classification-timing">
-            <span className="eyebrow">{MAPS[hud.currentMapId].name}</span>
-            <time>{formatRaceTime(hud.raceTime, 2)}</time>
-            <div className="course-progress" aria-label={`Course progress ${hud.progressPct}%`}>
-              <span style={{ transform: `scaleX(${hud.progressPct / 100})` }} />
+            <div className="classification-header-row">
+              <span className="eyebrow">{MAPS[hud.currentMapId].name}</span>
+              <PositionCrestVector />
+            </div>
+            <div className="classification-time-row">
+              <Timer size={15} aria-hidden="true" />
+              <time>{formatRaceTime(hud.raceTime, 2)}</time>
+            </div>
+            <div aria-label={`Course progress ${hud.progressPct}%`}>
+              <SectorChevronBar progressPct={hud.progressPct} />
             </div>
           </div>
         </div>
@@ -187,7 +253,11 @@ export function RaceHud({
                       <CombatActionIcon item={entry} />
                     </span>
                     <span className="cf-source-badge" aria-hidden="true">
-                      <CombatSourceIcon source={entry.source} />
+                      <CombatSourceIcon
+                        source={entry.source}
+                        weaponThumbnails={weaponThumbnails}
+                        abilityThumbnails={abilityThumbnails}
+                      />
                     </span>
                     {entry.victimName && (
                       <strong className="cf-victim">{entry.victimName}</strong>
@@ -200,28 +270,60 @@ export function RaceHud({
         </div>
       </div>
 
-      <div className="race-notifications" role="status" aria-live="polite" aria-atomic="true">
-        {hud.mode === 'countdown' && <span className="countdown-numeral">{hud.countdown || 'GO'}</span>}
-        {racing && reveal && (
-          <div className="pickup-notice">
-            <WeaponIcon id={reveal.id} className="w-7 h-7" />
-            <span>
-              <small>ITEM ACQUIRED</small>
-              {reveal.name}
+      {!hud.tutorial?.active && (
+        <div className="race-notifications" role="status" aria-live="polite" aria-atomic="true">
+          {hud.mode === 'countdown' && (
+            <div className="countdown-wrap">
+              <CountdownGantryVector active={!hud.countdown} />
+              <span className="countdown-numeral">{hud.countdown || 'GO'}</span>
+            </div>
+          )}
+          {racing && reveal && !hud.abilityCue && !(urgent && hud.bannerText) && (
+            <div className="hud-ribbon hud-ribbon--pickup">
+              <div className="hud-ribbon-badge">
+                <WeaponIcon id={reveal.id} thumbUrl={weaponThumbnails[reveal.id]} className="hud-ribbon-glyph" />
+              </div>
+              <div className="hud-ribbon-copy">
+                <span>ITEM ACQUIRED</span>
+                <strong>{reveal.name}</strong>
+              </div>
+              <kbd>SPACE</kbd>
+            </div>
+          )}
+          {racing && hud.bannerText && (urgent || (!hud.abilityCue && !reveal)) && (
+            <div className={`hud-ribbon hud-ribbon--${hud.bannerTone}`}>
+              <div className="hud-ribbon-badge">
+                <span className="hud-ribbon-glyph">
+                  <BannerToneBadge tone={hud.bannerTone} />
+                </span>
+              </div>
+              <div className="hud-ribbon-copy">
+                <span>{BANNER_TONE_LABEL[hud.bannerTone]}</span>
+                <strong>{hud.bannerText}</strong>
+              </div>
+            </div>
+          )}
+          {hud.driverReaction && !hud.abilityCue && (
+            <span className="driver-reaction" aria-label="Driver reaction">
+              <Flame size={15} aria-hidden="true" />
+              {hud.driverReaction}
             </span>
-            <kbd>SPACE</kbd>
-          </div>
-        )}
-        {racing && hud.bannerText && !reveal && (
-          <div className={`race-event race-event--${hud.bannerTone}`}>{hud.bannerText}</div>
-        )}
-        {hud.driverReaction && (
-          <span className="driver-reaction" aria-label="Driver reaction">
-            {hud.driverReaction}
-          </span>
-        )}
-        {racing && hud.voiceCallout && <VoiceCalloutPill callout={hud.voiceCallout} />}
-      </div>
+          )}
+          {racing && hud.voiceCallout && <VoiceCalloutPill callout={hud.voiceCallout} />}
+        </div>
+      )}
+
+      {racing && hud.tutorial?.active && onTutorialSkipDrill && onTutorialExitToMenu && onTutorialStartRealRace && (
+        <TutorialRaceHud
+          tutorial={hud.tutorial}
+          driftCharge={hud.driftCharge}
+          weaponThumbnails={weaponThumbnails}
+          abilityThumbnails={abilityThumbnails}
+          onSkipDrill={onTutorialSkipDrill}
+          onExitToMenu={onTutorialExitToMenu}
+          onStartRealRace={onTutorialStartRealRace}
+        />
+      )}
 
       <div className="hud-bottomline">
         <div className="loadout-rack">
@@ -238,18 +340,22 @@ export function RaceHud({
                   : `${hud.abilityCooldown.toFixed(1)} seconds remaining`
             }`}
           >
-            <div className="slot-symbol">
-              <AbilityIcon id={driver.abilityId} className="w-7 h-7" />
+            <div className="slot-symbol-wrap">
+              <AbilityChargeRing charge={charge} ready={ready} active={!!hud.abilityActiveLabel} />
+              <div className="slot-symbol">
+                <AbilityIcon
+                  id={driver.abilityId}
+                  thumbUrl={abilityThumbnails[driver.abilityId]}
+                  className="w-8 h-8"
+                />
+              </div>
             </div>
             <div className="slot-content">
               <small>
-                <span>ABILITY</span>
+                <span>{hud.abilityActiveLabel ? 'ACTIVE' : ready ? 'READY' : `${hud.abilityCooldown.toFixed(1)}s`}</span>
                 <kbd>E</kbd>
               </small>
               <strong>{driver.abilityName}</strong>
-              <span className="slot-state">
-                {hud.abilityActiveLabel ? 'ACTIVE' : ready ? 'READY' : `${hud.abilityCooldown.toFixed(1)}s`}
-              </span>
             </div>
             <span className="slot-charge" style={{ transform: `scaleX(${charge})` }} />
           </button>
@@ -261,39 +367,55 @@ export function RaceHud({
             disabled={!racing || !item}
             aria-label={item ? `Use ${item.name}` : 'Item slot empty, grab crate'}
           >
-            <div className="slot-symbol">
-              {item ? <WeaponIcon id={item.id} className="w-7 h-7" /> : <span className="empty-slot" aria-hidden="true">+</span>}
+            <div className="slot-symbol-wrap">
+              <WeaponReticleFrame loaded={!!item} />
+              <div className="slot-symbol">
+                {item ? (
+                  <WeaponIcon id={item.id} thumbUrl={weaponThumbnails[item.id]} className="w-8 h-8" />
+                ) : (
+                  <span className="empty-slot" aria-hidden="true">
+                    <PackagePlus size={17} />
+                  </span>
+                )}
+              </div>
             </div>
             <div className="slot-content">
               <small>
-                <span>ITEM</span>
+                <span>{item ? item.role : 'ITEM'}</span>
                 <kbd>SPACE</kbd>
               </small>
               <strong>{item?.name ?? 'Empty'}</strong>
-              <span className="slot-state">{item?.role ?? 'GRAB CRATE'}</span>
             </div>
           </button>
         </div>
 
         <div className={`speed-instrument ${hud.boosting ? 'is-boosting' : ''}`}>
-          <div className="speed-readout">
-            <strong>{hud.speedKmh.toString().padStart(3, '0')}</strong>
-            <div className="speed-meta">
+          <div className="speed-telemetry-wing">
+            <span className={`boost-pill ${hud.boosting ? '' : 'is-standby'}`}>
+              {hud.boosting ? <Flame size={11} aria-hidden="true" /> : <Gauge size={11} aria-hidden="true" />}
+              {hud.boosting ? 'BOOST' : 'DRIVE'}
+            </span>
+            <div className="drift-readout">
+              <div className="drift-readout-head">
+                <span>DRIFT</span>
+                <strong>{driftReady ? <Sparkles size={11} aria-hidden="true" /> : 'Z'}</strong>
+              </div>
+              <div className="drift-readout-bar">
+                <i style={{ transform: `scaleX(${Math.min(1, hud.driftCharge / 0.72)})` }} />
+              </div>
+            </div>
+          </div>
+
+          <div className="speed-gauge-shell">
+            <TachometerGauge
+              speedKmh={hud.speedKmh}
+              boosting={hud.boosting}
+              driftCharge={hud.driftCharge}
+            />
+            <div className="speed-gauge-center">
+              <strong>{hud.speedKmh.toString().padStart(3, '0')}</strong>
               <span className="speed-unit">KM/H</span>
-              {hud.boosting && <span className="boost-pill">BOOST</span>}
             </div>
-          </div>
-          <div className="speed-scale" aria-hidden="true">
-            {Array.from({ length: 16 }, (_, i) => (
-              <i key={i} className={(hud.speedKmh / 230) * 16 > i ? 'lit' : ''} />
-            ))}
-          </div>
-          <div className="drift-readout">
-            <span>DRIFT</span>
-            <div>
-              <i style={{ transform: `scaleX(${Math.min(1, hud.driftCharge / 0.72)})` }} />
-            </div>
-            <span>{hud.driftCharge >= 0.72 ? 'READY' : 'Z'}</span>
           </div>
         </div>
       </div>

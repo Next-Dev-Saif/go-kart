@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { REAR_GRIP } from './raceTuning';
 import type { KartRig } from './kartModel';
 import type { RacerEntity } from './physics';
 import { CRASH_PROFILES } from './crash';
@@ -233,10 +234,12 @@ export function animateDriver(
       }
     } else {
       // Keep the grip on the fixed rail as the torso leans into turns.
-      gHand.set(arm.side * 0.23, 0.74, 0.61);
+      gHand.set(arm.side * REAR_GRIP.x, REAR_GRIP.y, REAR_GRIP.z);
       gHand.sub(rig.gunnerGroup.position).applyQuaternion(rig.gunnerLegs.quaternion).divide(rig.gunnerGroup.scale);
     }
 
     poseArm(arm, gHand);
   }
+  rig.driverAvatar?.sync(undefined, !!racer.crash);
+  rig.rearAvatar?.sync(undefined, !!racer.crash);
 }

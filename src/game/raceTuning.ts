@@ -1,3 +1,6 @@
+export const REAR_SEAT = { x: 0, y: .752, z: .82 } as const;
+export const REAR_GRIP = { x: .342, y: .95, z: .576 } as const;
+
 /** Shared physical dimensions and conservative visual tuning (world units are metres). */
 export const KART_WHEELS = [
   { x: -0.94, z: -0.88, r: 0.33, w: 0.28, side: -1 },

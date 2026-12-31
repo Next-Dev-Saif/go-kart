@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { installCaldera } from './caldera';
+import { installNewYear } from './newYear';
 import { addWorldDetail } from './worldDetail';
 import { installFocusCrowdAndBanners } from './focusCrowdAndBanners';
 import { installBiomeFocusScenery } from './focusScenery';
@@ -6,6 +8,7 @@ import { applyInFocusMaterial, type FocusQualityTier, type InFocusUniformState }
 import { getMapObstacles, type MapId } from './maps';
 import type { ProceduralTexturePack } from './textures';
 import {
+  activateCourse,
   FINISH_S,
   ROAD_HALF_WIDTH,
   START_S,
@@ -214,7 +217,9 @@ export function buildCyberpunkWorld(
       { mode: 'asphalt', roadWear: true, puddles: true, strength: 1.15 },
     ),
   );
-  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+  const deck = new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat);
+  deck.receiveShadow = true;
+  root.add(deck);
 
   // Glowing cyan center stripes & magenta edge neon rails
   const cyanStripMat = track(
@@ -483,7 +488,7 @@ export function buildVolcanoWorld(
   };
   const rand = mulberry32(77113);
   const dummy = new THREE.Object3D();
-  const lavaMats: THREE.MeshStandardMaterial[] = [];
+  const updateCaldera = installCaldera(root, textures, track);
 
   const skySunDir = new THREE.Vector3(0.28, 0.16, -0.94).normalize();
   root.add(makeSkyDome('#1a0805', '#4c170b', '#c2410c', '#fde047', skySunDir, track, 220));
@@ -499,7 +504,6 @@ export function buildVolcanoWorld(
       metalness: 0.08,
     }),
   );
-  lavaMats.push(lavaMat);
   const lavaPlane = new THREE.Mesh(track(new THREE.PlaneGeometry(2400, 5600)), lavaMat);
   lavaPlane.rotation.x = -Math.PI / 2;
   lavaPlane.position.set(0, -16, -2180);
@@ -573,7 +577,6 @@ export function buildVolcanoWorld(
       side: THREE.DoubleSide,
     }),
   );
-  lavaMats.push(sideLavaMat);
   root.add(new THREE.Mesh(track(buildRibbonGeometry(ROAD_HALF_WIDTH + 2.0, ROAD_HALF_WIDTH + 10.5, -1.65, 22)), sideLavaMat));
   root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH - 10.5, -ROAD_HALF_WIDTH - 2.0, -1.65, 22)), sideLavaMat));
 
@@ -595,7 +598,9 @@ export function buildVolcanoWorld(
       { mode: 'asphalt', roadWear: true, strength: 1.1 },
     ),
   );
-  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+  const surface = new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat);
+  surface.receiveShadow = true;
+  root.add(surface);
 
   // Glowing ember edge rumble strips + scorched center dashed markings
   const laneMat = track(
@@ -626,7 +631,6 @@ export function buildVolcanoWorld(
       polygonOffsetUnits: -1,
     }),
   );
-  lavaMats.push(magmaEdgeMat);
   root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH - 0.8, -ROAD_HALF_WIDTH + 0.16, 0.06, 22)), magmaEdgeMat));
   root.add(new THREE.Mesh(track(buildRibbonGeometry(ROAD_HALF_WIDTH - 0.16, ROAD_HALF_WIDTH + 0.8, 0.06, 22)), magmaEdgeMat));
 
@@ -851,7 +855,7 @@ export function buildVolcanoWorld(
     skySunDir,
     clouds,
     obstacles,
-    lavaMats,
+    updateCaldera,
     lighting: {
       skyBackground: '#38130a',
       fogColor: '#5c2312',
@@ -1006,7 +1010,9 @@ export function buildIceWorld(
       { mode: 'ice', snowGlint: true, roadWear: true, strength: 1.1 },
     ),
   );
-  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+  const surface = new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat);
+  surface.receiveShadow = true;
+  root.add(surface);
 
   const iceEdgeMat = track(
     new THREE.MeshStandardMaterial({
@@ -1225,6 +1231,8 @@ export function buildIceWorld(
 export function buildAirWorld(
   textures: ProceduralTexturePack,
   focusUniforms?: InFocusUniformState,
+  night = false,
+  festive = false,
 ): WorldHandles {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -1236,12 +1244,14 @@ export function buildAirWorld(
   const dummy = new THREE.Object3D();
 
   const skySunDir = new THREE.Vector3(0.42, 0.36, -0.83).normalize();
-  root.add(makeSkyDome('#1d4ed8', '#38bdf8', '#f0f9ff', '#fffbeb', skySunDir, track, 300));
+  root.add(night
+    ? makeSkyDome('#070d26', '#252958', '#d67869', '#adcaff', skySunDir, track, 1300)
+    : makeSkyDome('#1d4ed8', '#38bdf8', '#f0f9ff', '#fffbeb', skySunDir, track, 300));
 
   // Luminous upper & lower cloud sea below the skyway
   const cloudFloorMat = track(
     new THREE.MeshBasicMaterial({
-      color: 0xe6f3fe,
+      color: night ? 0x252745 : 0xe6f3fe,
       transparent: true,
       opacity: 0.92,
       depthWrite: true,
@@ -1270,7 +1280,13 @@ export function buildAirWorld(
       { mode: 'skydeck', roadWear: true, strength: 1.05 },
     ),
   );
-  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+  if (night) {
+    roadMat.color.setHex(0x909db8);
+    roadMat.roughness = 0.46;
+  }
+  const deck = new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat);
+  deck.receiveShadow = true;
+  root.add(deck);
 
   // Glowing cyan flight centerline & lane guides
   const laneMat = track(
@@ -1316,7 +1332,7 @@ export function buildAirWorld(
   );
   const railMat = track(
     applyInFocusMaterial(
-      new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.82, roughness: 0.22 }),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.82, roughness: 0.42, roughnessMap: textures.metalRough, normalMap: textures.metalNormal, normalScale: new THREE.Vector2(.16, .16) }),
       focusUniforms,
       { mode: 'metal' },
     ),
@@ -1332,106 +1348,109 @@ export function buildAirWorld(
     root.add(new THREE.Mesh(track(buildWallStripGeometry(sgn * (ROAD_HALF_WIDTH + 0.92), 0.98, 1.12, 12, sgn > 0)), curbMat));
   }
 
-  // Hot-Air Balloon Envelopes + Gondola Baskets + Suspension Cables holding up the Sky Road
-  const balloonProfile = [
-    new THREE.Vector2(0.01, -4.6),
-    new THREE.Vector2(1.4, -3.3),
-    new THREE.Vector2(3.6, -1.0),
-    new THREE.Vector2(4.9, 1.8),
-    new THREE.Vector2(4.4, 4.4),
-    new THREE.Vector2(2.6, 6.2),
-    new THREE.Vector2(0.01, 6.8),
-  ];
-  const envelopeGeo = track(new THREE.LatheGeometry(balloonProfile, 16));
-  const envelopeCols = envelopeGeo.attributes.position;
-  const stripeColors = new Float32Array(envelopeCols.count * 3);
-  for (let i = 0; i < envelopeCols.count; i++) {
-    const ang = Math.atan2(envelopeCols.getZ(i), envelopeCols.getX(i));
-    const y = envelopeCols.getY(i);
-    const band = Math.sin(ang * 4) > 0 && Math.sin(y * 0.75) > -0.35;
-    stripeColors[i * 3] = band ? 1.0 : 0.88;
-    stripeColors[i * 3 + 1] = band ? 1.0 : 0.92;
-    stripeColors[i * 3 + 2] = band ? 1.0 : 0.97;
-  }
-  envelopeGeo.setAttribute('color', new THREE.BufferAttribute(stripeColors, 3));
-
-  const envelopeMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.56,
-      metalness: 0.04,
-      emissive: 0x0f172a,
-      emissiveIntensity: 0.08,
-    }),
-  );
-  const basketGeo = track(new THREE.BoxGeometry(1.75, 1.4, 1.75));
-  const basketMat = track(new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.9 }));
-  const burnerGeo = track(new THREE.ConeGeometry(0.45, 1.15, 8));
-  const burnerMat = track(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
-  const cableGeo = track(new THREE.CylinderGeometry(0.06, 0.06, 1, 6));
-
-  const supportSamples = TRACK_SAMPLES.filter((_, idx) => idx % 13 === 4);
-  const envelopeInst = track(new THREE.InstancedMesh(envelopeGeo, envelopeMat, supportSamples.length));
-  const basketInst = track(new THREE.InstancedMesh(basketGeo, basketMat, supportSamples.length));
-  const burnerInst = track(new THREE.InstancedMesh(burnerGeo, burnerMat, supportSamples.length));
-  const cableInst = track(new THREE.InstancedMesh(cableGeo, cableMat, supportSamples.length * 2));
-
-  const palette = [0xf43f5e, 0x0ea5e9, 0xfbbf24, 0x8b5cf6, 0x10b981, 0xf97316, 0xec4899];
-  const colorTmp = new THREE.Color();
-  const upVec = new THREE.Vector3(0, 1, 0);
-  const cableDir = new THREE.Vector3();
-  const cableQuat = new THREE.Quaternion();
-
-  supportSamples.forEach((sp, i) => {
-    const side = i % 2 === 0 ? 1 : -1;
-    const roadEdge = roadToWorld(sp.s, side * (ROAD_HALF_WIDTH + 1.0), -0.3);
-    const balloonBase = roadToWorld(sp.s, side * (ROAD_HALF_WIDTH + 14.5), 14.5 + (i % 3) * 3.8);
-    const scale = 1.0 + (i % 4) * 0.14;
-
-    dummy.position.set(balloonBase.x, balloonBase.y + 7.2 * scale, balloonBase.z);
-    dummy.rotation.set(0, (i * 0.7) % (Math.PI * 2), 0);
-    dummy.scale.setScalar(scale);
-    dummy.updateMatrix();
-    envelopeInst.setMatrixAt(i, dummy.matrix);
-    envelopeInst.setColorAt(i, colorTmp.setHex(palette[i % palette.length]));
-
-    dummy.position.set(balloonBase.x, balloonBase.y, balloonBase.z);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.setScalar(scale);
-    dummy.updateMatrix();
-    basketInst.setMatrixAt(i, dummy.matrix);
-
-    dummy.position.set(balloonBase.x, balloonBase.y + 1.45 * scale, balloonBase.z);
-    dummy.updateMatrix();
-    burnerInst.setMatrixAt(i, dummy.matrix);
-
-    // Dual diagonal suspension cables anchoring balloon gondola to sky-road edge
-    for (let c = 0; c < 2; c++) {
-      const roadAnchor = roadToWorld(
-        sp.s + (c === 0 ? -4.2 : 4.2),
-        side * (ROAD_HALF_WIDTH + 0.9),
-        -0.35,
-      );
-      cableDir.subVectors(balloonBase, roadAnchor);
-      const len = Math.max(1, cableDir.length());
-      cableDir.divideScalar(len);
-      cableQuat.setFromUnitVectors(upVec, cableDir);
-      dummy.position.copy(roadAnchor).lerp(balloonBase, 0.5);
-      dummy.quaternion.copy(cableQuat);
-      dummy.scale.set(1, len, 1);
-      dummy.updateMatrix();
-      cableInst.setMatrixAt(i * 2 + c, dummy.matrix);
+  if (!night) {
+    // Hot-Air Balloon Envelopes + Gondola Baskets + Suspension Cables holding up the Sky Road
+    const balloonProfile = [
+      new THREE.Vector2(0.01, -4.6),
+      new THREE.Vector2(1.4, -3.3),
+      new THREE.Vector2(3.6, -1.0),
+      new THREE.Vector2(4.9, 1.8),
+      new THREE.Vector2(4.4, 4.4),
+      new THREE.Vector2(2.6, 6.2),
+      new THREE.Vector2(0.01, 6.8),
+    ];
+    const envelopeGeo = track(new THREE.LatheGeometry(balloonProfile, 16));
+    const envelopeCols = envelopeGeo.attributes.position;
+    const stripeColors = new Float32Array(envelopeCols.count * 3);
+    for (let i = 0; i < envelopeCols.count; i++) {
+      const ang = Math.atan2(envelopeCols.getZ(i), envelopeCols.getX(i));
+      const y = envelopeCols.getY(i);
+      const band = Math.sin(ang * 4) > 0 && Math.sin(y * 0.75) > -0.35;
+      stripeColors[i * 3] = band ? 1.0 : 0.88;
+      stripeColors[i * 3 + 1] = band ? 1.0 : 0.92;
+      stripeColors[i * 3 + 2] = band ? 1.0 : 0.97;
     }
-  });
-  [envelopeInst, basketInst, burnerInst, cableInst].forEach((inst) => {
-    inst.instanceMatrix.needsUpdate = true;
-    inst.computeBoundingSphere();
-    root.add(inst);
-  });
+    envelopeGeo.setAttribute('color', new THREE.BufferAttribute(stripeColors, 3));
+
+    const envelopeMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.56,
+        metalness: 0.04,
+        emissive: festive ? 0xff9a36 : 0x0f172a,
+        emissiveIntensity: festive ? 0.55 : 0.08,
+      }),
+    );
+    const basketGeo = track(new THREE.BoxGeometry(1.75, 1.4, 1.75));
+    const basketMat = track(new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.9 }));
+    const burnerGeo = track(new THREE.ConeGeometry(0.45, 1.15, 8));
+    const burnerMat = track(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
+    const cableGeo = track(new THREE.CylinderGeometry(0.06, 0.06, 1, 6));
+
+    const supportSamples = TRACK_SAMPLES.filter((_, idx) => idx % 13 === 4);
+    const envelopeInst = track(new THREE.InstancedMesh(envelopeGeo, envelopeMat, supportSamples.length));
+    const basketInst = track(new THREE.InstancedMesh(basketGeo, basketMat, supportSamples.length));
+    const burnerInst = track(new THREE.InstancedMesh(burnerGeo, burnerMat, supportSamples.length));
+    const cableInst = track(new THREE.InstancedMesh(cableGeo, cableMat, supportSamples.length * 2));
+
+    const palette = [0xf43f5e, 0x0ea5e9, 0xfbbf24, 0x8b5cf6, 0x10b981, 0xf97316, 0xec4899];
+    const colorTmp = new THREE.Color();
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const cableDir = new THREE.Vector3();
+    const cableQuat = new THREE.Quaternion();
+
+    supportSamples.forEach((sp, i) => {
+      const side = i % 2 === 0 ? 1 : -1;
+      const roadEdge = roadToWorld(sp.s, side * (ROAD_HALF_WIDTH + 1.0), -0.3);
+      const balloonBase = roadToWorld(sp.s, side * (ROAD_HALF_WIDTH + 14.5), 14.5 + (i % 3) * 3.8);
+      const scale = 1.0 + (i % 4) * 0.14;
+
+      dummy.position.set(balloonBase.x, balloonBase.y + 7.2 * scale, balloonBase.z);
+      dummy.rotation.set(0, (i * 0.7) % (Math.PI * 2), 0);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      envelopeInst.setMatrixAt(i, dummy.matrix);
+      envelopeInst.setColorAt(i, colorTmp.setHex(palette[i % palette.length]));
+
+      dummy.position.set(balloonBase.x, balloonBase.y, balloonBase.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      basketInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(balloonBase.x, balloonBase.y + 1.45 * scale, balloonBase.z);
+      dummy.updateMatrix();
+      burnerInst.setMatrixAt(i, dummy.matrix);
+
+      // Dual diagonal suspension cables anchoring balloon gondola to sky-road edge
+      for (let c = 0; c < 2; c++) {
+        const roadAnchor = roadToWorld(
+          sp.s + (c === 0 ? -4.2 : 4.2),
+          side * (ROAD_HALF_WIDTH + 0.9),
+          -0.35,
+        );
+        cableDir.subVectors(balloonBase, roadAnchor);
+        const len = Math.max(1, cableDir.length());
+        cableDir.divideScalar(len);
+        cableQuat.setFromUnitVectors(upVec, cableDir);
+        dummy.position.copy(roadAnchor).lerp(balloonBase, 0.5);
+        dummy.quaternion.copy(cableQuat);
+        dummy.scale.set(1, len, 1);
+        dummy.updateMatrix();
+        cableInst.setMatrixAt(i * 2 + c, dummy.matrix);
+      }
+    });
+    [envelopeInst, basketInst, burnerInst, cableInst].forEach((inst) => {
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      root.add(inst);
+    });
+
+  }
 
   // Under-deck buoyant lift helium pods spaced along the highway center
-  const liftPodSamples = TRACK_SAMPLES.filter((_, idx) => idx % 22 === 10);
+  const liftPodSamples = night ? [] : TRACK_SAMPLES.filter((_, idx) => idx % 22 === 10);
   const podGeo = track(new THREE.SphereGeometry(2.6, 14, 10).scale(1.3, 0.72, 2.4));
   const podMat = track(
     new THREE.MeshStandardMaterial({
@@ -1453,7 +1472,7 @@ export function buildAirWorld(
   });
   podInst.instanceMatrix.needsUpdate = true;
   podInst.computeBoundingSphere();
-  root.add(podInst);
+  if (!night) root.add(podInst);
 
   // Floating sky-deck arches (START & FINISH gantries)
   root.add(buildGantry(START_S, false, textures, track, 0x0ea5e9));
@@ -1473,7 +1492,7 @@ export function buildAirWorld(
     const mat = track(
       new THREE.SpriteMaterial({
         map: textures.cloudMap,
-        color: i < 65 ? 0xf8fcff : 0xffffff,
+        color: night ? 0x746895 : i < 65 ? 0xf8fcff : 0xffffff,
         transparent: true,
         opacity: i < 65 ? 0.72 + rand() * 0.2 : 0.46 + rand() * 0.22,
         depthWrite: false,
@@ -1481,10 +1500,10 @@ export function buildAirWorld(
     );
     const sPos = sampleTrack(rand() * 4350).pos;
     const sprite = new THREE.Sprite(mat);
-    const isLowerSea = i < 65;
+    const isLowerSea = night || i < 65;
     sprite.position.set(
       sPos.x + (rand() - 0.5) * 950,
-      isLowerSea ? sPos.y - 26 - rand() * 54 : 185 + rand() * 145,
+      isLowerSea ? sPos.y - (night ? 104 : 26) - rand() * 54 : 185 + rand() * 145,
       sPos.z + (rand() - 0.5) * 650,
     );
     const sc = isLowerSea ? 140 + rand() * 240 : 120 + rand() * 220;
@@ -1516,7 +1535,7 @@ export function buildAirWorld(
     }),
   );
 
-  getMapObstacles('air').forEach((def) => {
+  getMapObstacles(night ? 'horizon' : 'air').forEach((def) => {
     const grp = new THREE.Group();
     orientOnTrack(grp, def.s, def.baseLat, 0);
     if (def.kind === 'skyMine') {
@@ -1549,7 +1568,12 @@ export function buildAirWorld(
     skySunDir,
     clouds,
     obstacles,
-    lighting: {
+    lighting: night ? {
+      skyBackground: '#101630', fogColor: '#49416b', fogDensity: .00062,
+      hemiSky: 0xb3ceff, hemiGround: 0xb47689, hemiIntensity: 1.05,
+      dirColor: 0xc1dcff, dirIntensity: 1.85, rimColor: 0xffaf63,
+      rimIntensity: 1.45, envIntensity: 1.15, exposure: 1.12,
+    } : {
       skyBackground: '#6ec0f5',
       fogColor: '#e0f2fe',
       fogDensity: 0.00032,
@@ -1664,7 +1688,9 @@ export function buildDesertWorld(
       { mode: 'asphalt', roadWear: true, strength: 1.05 },
     ),
   );
-  root.add(new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat));
+  const surface = new THREE.Mesh(track(buildRibbonGeometry(-ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, 0.0, 12)), roadMat);
+  surface.receiveShadow = true;
+  root.add(surface);
 
   const laneMat = track(
     new THREE.MeshStandardMaterial({
@@ -1839,14 +1865,27 @@ export function buildWorldByMapId(
   textures: ProceduralTexturePack,
   focusUniforms?: InFocusUniformState,
   focusQuality: FocusQualityTier = 'balanced',
+  edition = 0,
 ): WorldHandles {
+  activateCourse(mapId);
   const world =
     mapId === 'cyberpunk' ? buildCyberpunkWorld(textures, focusUniforms) :
     mapId === 'volcano' ? buildVolcanoWorld(textures, focusUniforms) :
     mapId === 'ice' ? buildIceWorld(textures, focusUniforms) :
-    mapId === 'air' ? buildAirWorld(textures, focusUniforms) :
+    mapId === 'air' || mapId === 'horizon' ? buildAirWorld(textures, focusUniforms, mapId === 'horizon', !!edition) :
     mapId === 'desert' ? buildDesertWorld(textures, focusUniforms) :
     buildAlpineWorld(textures, focusUniforms);
+  if (edition) {
+    const event = installNewYear(world.root, mapId, edition);
+    world.celebrate = event.update;
+    const disposeBase = world.dispose;
+    world.dispose = () => {
+      event.dispose();
+      disposeBase();
+    };
+  }
+  // The night course has a dedicated city and open sky in place of terrestrial scenery.
+  if (mapId === 'horizon') return world;
   const disposeDetail = addWorldDetail(world.root, mapId, textures, focusUniforms);
   const scenery = installBiomeFocusScenery(world.root, mapId, textures, focusUniforms, focusQuality);
   const crowdBanners = installFocusCrowdAndBanners(

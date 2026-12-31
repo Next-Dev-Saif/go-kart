@@ -1,3 +1,4 @@
+import { RaceEffects, racePixelRatio, speedBlur } from './raceEffects';
 import { electricArcStreaks, impactStreaks } from './combatVisuals';
 import { GridIntro } from './gridIntro';
 import { gridDuration, LIGHTS_SECONDS } from './gridTiming';
@@ -22,6 +23,7 @@ import {
   type KartCustomization,
   type WeaponId,
 } from './catalog';
+import { CUE_SECONDS, type AbilityCue } from './abilityEffects';
 import { GameAudio, type SpatialAudioOptions } from './audio';
 import { CRASH_PROFILES, computeCrashPose, type CombatHitKind } from './crash';
 import {
@@ -33,6 +35,7 @@ import {
   type CombatBroadcastSource,
   type CombatFeedItem,
 } from './combatFeed';
+import { updateJets } from './jetPlume';
 import { updateKartWheels } from './kartMotion';
 import { loadRacingModels } from './racingAssets';
 import { animateDriver } from './driverAnimation';
@@ -41,7 +44,7 @@ import { type GestureEvent } from './gestures';
 import { computeSpatialCue, type SpatialDirection, type SpatialVec3 } from './spatialAudio';
 import { VOICE_PROFILES, VoiceDirector, type SpeechCategory, type VoiceCallout } from './voices';
 import { RaceCamera, type CameraComfort } from './raceCamera';
-import { RACE_TUNING } from './raceTuning';
+import { RACE_TUNING, REAR_SEAT } from './raceTuning';
 import { pickupScale } from './pickupPresentation';
 import { buildKartRig, type KartRig } from './kartModel';
 import {
@@ -59,6 +62,7 @@ import {
   type RacerEntity,
 } from './physics';
 import type { PlayerLobbyInfo, RacerSyncState, WorldHazardEvent } from './protocol';
+import { TUTORIAL_DRILLS, type TutorialFormation, type TutorialHudState } from './tutorial';
 import {
   REPLAY_CAMERAS,
   ReplayRecorder,
@@ -76,6 +80,9 @@ import {
   type ReplayVoiceEvent,
 } from './replay';
 import {
+  MAPS,
+  availableMaps,
+  newYearEdition,
   getActiveObstacleLat,
   getObstacleEruptionIntensity,
   loadSelectedMap,
@@ -83,11 +90,15 @@ import {
   type MapId,
 } from './maps';
 import {
+  captureMapThumbnail,
+  captureWeaponAndAbilityThumbnails as renderWeaponAndAbilityThumbnails,
+} from './studioThumbnails';
+import {
   createProceduralTextures,
   upgradeBannerAtlasWithThumbnails,
   type ProceduralTexturePack,
 } from './textures';
-import { BOOST_PADS, START_S, WALL_HALF_WIDTH, WEAPON_CRATES, roadToWorld, sampleTrack } from './trackMath';
+import { BOOST_PADS, FINISH_S, PROJECTILE_LIMIT, START_S, WALL_HALF_WIDTH, WEAPON_CRATES, roadToWorld, sampleTrack } from './trackMath';
 import { buildWorldByMapId } from './themedWorlds';
 import type { WorldHandles } from './worldBuilder';
 
@@ -107,6 +118,7 @@ export interface HudSnapshot {
   abilityCooldown: number;
   abilityMaxCooldown: number;
   abilityActiveLabel: string | null;
+  abilityCue: AbilityCue | null;
   topSpeedKmh: number;
   hitsLanded: number;
   muted: boolean;
@@ -129,6 +141,7 @@ export interface HudSnapshot {
   cameraStyle: CameraStyle;
   isMultiplayer: boolean;
   currentMapId: MapId;
+  edition: number;
   standings: Array<{
     id: string;
     name: string;
@@ -143,6 +156,7 @@ export interface HudSnapshot {
   bannerTone: 'info' | 'boost' | 'hit' | 'warn';
   combatFeed: CombatFeedItem[];
   pickupReveal: { weaponId: WeaponId; remaining: number } | null;
+  tutorial: TutorialHudState | null;
   hasReplay: boolean;
   replayTime: number;
   replayDuration: number;
@@ -299,6 +313,7 @@ function disposeObject3D(root: THREE.Object3D): void {
 }
 
 export interface EngineCallbacks {
+  onLoading?: (loaded: number, total: number) => void;
   onHudUpdate: (snap: HudSnapshot) => void;
   onEmitGesture?: (event: GestureEvent) => void;
   onEmitState?: (state: RacerSyncState) => void;
@@ -326,6 +341,7 @@ export class GameEngine {
   private dirLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private textures: ProceduralTexturePack;
+  private edition = newYearEdition();
   private focusQuality: FocusQualityTier;
   private focusUniforms: InFocusUniformState;
   private pmremCache = new Map<MapId, THREE.Texture>();
@@ -336,6 +352,7 @@ export class GameEngine {
   private audio = new GameAudio();
 
   private isSoftwareGl: boolean;
+  private effects?: RaceEffects;
   private frameId = 0;
   private lastTimestamp = 0;
   private destroyed = false;
@@ -359,7 +376,8 @@ export class GameEngine {
 
   private racers: RacerEntity[] = [];
   private rigs = new Map<string, KartRig>();
-  readonly modelsReady = loadRacingModels();
+  readonly modelsReady: Promise<void>;
+  private started = false;
   private showcaseRig: KartRig | null = null;
 
   private rockets: ActiveRocket[] = [];
@@ -375,6 +393,9 @@ export class GameEngine {
   private blastCursor = 0;
   private smokeCursor = 0;
   private kartThumbCache = new Map<string, string>();
+  private weaponThumbCache = new Map<string, string>();
+  private abilityThumbCache = new Map<string, string>();
+  private mapThumbCache = new Map<MapId, string>();
   private particles: Particle[] = [];
   private particleMesh: THREE.InstancedMesh;
   private particleGeo: THREE.BufferGeometry;
@@ -399,9 +420,18 @@ export class GameEngine {
   private netEmitAccum = 0;
   private hitstopTimer = 0;
   private trauma = 0;
+
+  // Interactive Mock-Race Proving Ground state
+  private tutorialActive = false;
+  private tutorialDrillIndex = 0;
+  private tutorialActionTriggered = false;
+  private tutorialDwellTimer = 0;
+  private tutorialCompleted = false;
+  private tutorialSavedCustom: KartCustomization | null = null;
   private bannerText: string | null = null;
   private bannerTone: 'info' | 'boost' | 'hit' | 'warn' = 'info';
   private bannerTimer = 0;
+  private abilityCue: AbilityCue | null = null;
   private combatFeed: CombatFeedItem[] = [];
   private pickupRevealWeapon: WeaponId | null = null;
   private pickupRevealTimer = 0;
@@ -480,11 +510,10 @@ export class GameEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.1;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -528,8 +557,22 @@ export class GameEngine {
     this.scene.add(this.rimLight);
 
     // Build textures & initial themed track world
-    this.textures = createProceduralTextures(this.renderer);
-    this.world = buildWorldByMapId(this.currentMapId, this.textures, this.focusUniforms, this.focusQuality);
+    const manager = new THREE.LoadingManager();
+    const assets = new Promise<void>((resolve, reject) => {
+      const failed: string[] = [];
+      manager.onProgress = (_, loaded, total) => {
+        if (!this.destroyed) callbacks.onLoading?.(loaded, total);
+      };
+      manager.onError = url => failed.push(url);
+      manager.onLoad = () => {
+        if (failed.length) reject(new Error('Missing game assets ' + failed.join(', ')));
+        else resolve();
+      };
+    });
+    // Register every download synchronously before the first completion callback.
+    void loadRacingModels(manager);
+    this.textures = createProceduralTextures(this.renderer, manager);
+    this.world = buildWorldByMapId(this.currentMapId, this.textures, this.focusUniforms, this.focusQuality, this.edition);
     this.scene.add(this.world.root);
     this.applyWorldLighting();
 
@@ -621,28 +664,6 @@ export class GameEngine {
       });
     }
 
-    // Create showcase hero kart right at the starting arch
-    this.rebuildShowcaseKart();
-    this.updateShowcasePlacement();
-
-    // Loading must never stall the title screen or reset an ongoing race.
-    this.modelsReady.then(() => {
-      if (this.destroyed) return;
-      if (this.showcaseRig?.root.visible) {
-        this.rebuildShowcaseKart();
-        this.updateShowcasePlacement();
-      }
-      if (this.rigs.size) {
-        this.disposeRigs();
-        this.spawnRigsForRacers();
-        this.syncRacerTransforms(0);
-      }
-      const thumbs = this.captureKartThumbnails();
-      if (Object.keys(thumbs).length > 0) {
-        upgradeBannerAtlasWithThumbnails(this.textures.bannerAtlasMap, thumbs);
-      }
-    });
-
     // Context loss safety
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -681,13 +702,24 @@ export class GameEngine {
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
-
-    this.lastTimestamp = performance.now();
-    this.scheduleNextFrame();
-    this.emitHud();
+    this.modelsReady = assets.then(async () => {
+      // Give the splash a paint before constructing the skinned crew and weapon rigs.
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (this.destroyed) return;
+      this.rebuildShowcaseKart();
+      this.updateShowcasePlacement();
+      const thumbs = this.captureKartThumbnails();
+      await upgradeBannerAtlasWithThumbnails(this.textures.bannerAtlasMap, thumbs);
+      if (this.destroyed) return;
+      for (const map of Object.values(this.textures.abilityMaps)) this.renderer.initTexture(map);
+      for (const map of Object.values(this.textures.weaponMaps)) this.renderer.initTexture(map);
+      if (!this.isSoftwareGl) await this.renderer.compileAsync(this.scene, this.camera);
+      if (this.destroyed) return;
+      this.lastTimestamp = performance.now();
+      this.tick();
+      this.started = true;
+      this.emitHud();
+    });
   }
 
   private handleResize(): void {
@@ -695,10 +727,20 @@ export class GameEngine {
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const ratio = racePixelRatio(w, h, window.devicePixelRatio || 1, this.isSoftwareGl ? 'low' : this.focusQuality);
+    this.renderer.setPixelRatio(this.isSoftwareGl ? Math.min(1, ratio) : ratio);
     this.renderer.setSize(w, h, false);
+    const hdr = this.renderer.extensions.has('EXT_color_buffer_float') || this.renderer.extensions.has('EXT_color_buffer_half_float');
+    if (hdr && !this.isSoftwareGl && this.focusQuality !== 'low') {
+      this.effects ??= new RaceEffects();
+    } else {
+      this.effects?.dispose();
+      this.effects = undefined;
+    }
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (!this.started) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (e.defaultPrevented || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.closest('[role=dialog], [contenteditable=true]')) return;
     if (['Space', 'Enter'].includes(e.code) && (e.target as HTMLElement | null)?.closest('button, a, summary')) return;
@@ -757,6 +799,11 @@ export class GameEngine {
   }
 
   public setMode(newMode: EngineMode): void {
+    this.clearTutorialSession(true);
+    if (newMode === 'title') {
+      const selection = this.mode === 'replay' ? loadSelectedMap() : this.currentMapId;
+      this.setMap(selection === 'horizon' && !newYearEdition() ? 'pinecrest' : selection, false);
+    }
     this.mode = newMode;
     this.keys.clear();
     if (newMode === 'title' || newMode === 'garage' || newMode === 'lobby') {
@@ -794,9 +841,7 @@ export class GameEngine {
     if (!data || data.frames.length < 2) return false;
 
     this.replayReturnMode = returnMode;
-    if (data.mapId && data.mapId !== this.currentMapId) {
-      this.setMap(data.mapId, false);
-    }
+    this.setMap(data.mapId ?? 'pinecrest', false, data.edition ?? 0);
     this.clearRaceActors();
     this.hideShowcaseKart();
     this.resetWorldObjects();
@@ -1096,6 +1141,9 @@ export class GameEngine {
     const evPos = roadToWorld(ev.s, ev.lat, 0.75 + hoverH);
     const audioPos = useDirect ? undefined : evPos;
 
+    if (ev.weaponId && (ev.kind === ev.weaponId || ev.kind === 'boost')) {
+      this.spawnWeaponFlash(ev.weaponId, evPos);
+    }
     switch (ev.kind) {
       case 'pickup': {
         if (ev.crateIndex !== undefined) {
@@ -1218,6 +1266,7 @@ export class GameEngine {
       case 'ability': {
         if (ev.abilityId) {
           this.audio.playAbility(ev.abilityId, audioPos, spatialOpts);
+          this.spawnAbilityFlash(ev.abilityId, ev.s, ev.lat, hoverH);
         }
         const abPos = roadToWorld(ev.s - 1.2, ev.lat, 0.45 + hoverH);
         this.spawnBurst(abPos, ev.color, 16);
@@ -1428,7 +1477,7 @@ export class GameEngine {
       sb.mesh.rotation.y += simDt * 26;
       if (Math.random() < 0.45) this.spawnBurst(pos, 0xfef08a, 1);
 
-      if (sb.ttl <= 0 || sb.s >= 4380) {
+      if (sb.ttl <= 0 || sb.s >= PROJECTILE_LIMIT) {
         this.scene.remove(sb.mesh);
         disposeObject3D(sb.mesh);
         this.sawblades.splice(i, 1);
@@ -1540,7 +1589,7 @@ export class GameEngine {
 
       this.stepRocketVisualTrail(rk, prevS, simDt);
 
-      if (rk.ttl <= 0 || rk.s >= 4380) {
+      if (rk.ttl <= 0 || rk.s >= PROJECTILE_LIMIT) {
         this.audio.stopMissileScreech(rk.eventId);
         this.scene.remove(rk.mesh);
         disposeObject3D(rk.mesh);
@@ -1629,6 +1678,7 @@ export class GameEngine {
   public setFocusQuality(tier: FocusQualityTier): void {
     this.focusQuality = tier;
     saveFocusQuality(tier);
+    this.handleResize();
     if (this.world.sceneryLods) {
       updateFocusSceneryLodTier(this.world.sceneryLods, tier);
     }
@@ -1735,18 +1785,20 @@ export class GameEngine {
     return this.currentMapId;
   }
 
-  public setMap(mapId: MapId, persistSelection = true): void {
+  public setMap(mapId: MapId, persistSelection = true, edition = newYearEdition()): void {
+    if (persistSelection && mapId === 'horizon' && !edition) mapId = 'pinecrest';
     if (persistSelection) {
       saveSelectedMap(mapId);
     }
-    if (this.currentMapId === mapId) {
+    if (this.currentMapId === mapId && this.edition === edition) {
       this.emitHud();
       return;
     }
+    this.edition = edition;
     this.currentMapId = mapId;
     this.scene.remove(this.world.root);
     this.world.dispose();
-    this.world = buildWorldByMapId(mapId, this.textures, this.focusUniforms, this.focusQuality);
+    this.world = buildWorldByMapId(mapId, this.textures, this.focusUniforms, this.focusQuality, this.edition);
     this.scene.add(this.world.root);
     this.applyBiomeEnvironment(mapId);
     this.applyWorldLighting();
@@ -1784,10 +1836,10 @@ export class GameEngine {
   }
 
   public startOfflineRace(skipCountdown = false, mapId?: MapId): void {
+    this.clearTutorialSession(true);
     this.audio.unlock();
-    if (mapId && mapId !== this.currentMapId) {
-      this.setMap(mapId, true);
-    }
+    const restart = (!mapId || mapId === this.currentMapId) && ['playing', 'paused', 'gameover'].includes(this.mode);
+    if (!restart) this.setMap(mapId ?? this.currentMapId, true);
     this.isMultiplayer = false;
     this.playerId = 'local-player';
     this.clearRaceActors();
@@ -1841,13 +1893,13 @@ export class GameEngine {
     this.remoteStateMap.clear();
     this.keys.clear();
     this.camInitialized = false;
-    this.replayRecorder.start(this.racers, this.currentMapId);
+    this.replayRecorder.start(this.racers, this.currentMapId, this.edition);
 
     if (skipCountdown) {
       this.mode = 'playing';
       this.countdownTimer = 0;
       this.audio.setRaceBgmActive(true);
-      this.showBanner('GO!', 'boost', 1.1);
+      this.showStartBanner(1.1);
     } else {
       this.beginGrid();
     }
@@ -1855,11 +1907,352 @@ export class GameEngine {
     this.emitHud();
   }
 
-  public startMultiplayerRace(localPlayerId: string, lobbyPlayers: PlayerLobbyInfo[], mapId?: MapId): void {
+  public startTutorialRace(mapId?: MapId): void {
+    this.clearTutorialSession(false);
     this.audio.unlock();
-    if (mapId && mapId !== this.currentMapId) {
-      this.setMap(mapId, false);
+    this.tutorialSavedCustom = { ...this.customization };
+    this.setMap(mapId ?? this.currentMapId, false);
+    this.isMultiplayer = false;
+    this.playerId = 'local-player';
+    this.clearRaceActors();
+    this.hideShowcaseKart();
+    this.resetWorldObjects();
+    this.obstacleCooldowns.clear();
+
+    const player = createRacerEntity({
+      id: this.playerId,
+      name: this.playerName,
+      isPlayer: true,
+      isAI: false,
+      customization: this.tutorialSavedCustom,
+      slotIndex: 0,
+    });
+    player.s = START_S + 20;
+    player.lat = 0;
+    player.speed = 32;
+
+    const droneChar1 = this.tutorialSavedCustom.characterId === 'bram' ? 'niko' : 'bram';
+    const droneChar2 = this.tutorialSavedCustom.characterId === 'sora' ? 'dax' : 'sora';
+    const drone1 = createRacerEntity({
+      id: 'tutorial-drone-1',
+      name: 'Target Drone 01',
+      isPlayer: false,
+      isAI: true,
+      customization: {
+        characterId: droneChar1,
+        paintId: getCharacter(droneChar1).defaultPaint,
+        wheelStyle: 'aero',
+        spoilerStyle: 'twin',
+        exhaustStyle: 'quad',
+        trimStyle: 'chevron',
+      },
+      slotIndex: 1,
+      aiSkill: 0.9,
+    });
+    const drone2 = createRacerEntity({
+      id: 'tutorial-drone-2',
+      name: 'Target Drone 02',
+      isPlayer: false,
+      isAI: true,
+      customization: {
+        characterId: droneChar2,
+        paintId: getCharacter(droneChar2).defaultPaint,
+        wheelStyle: 'rally',
+        spoilerStyle: 'gt',
+        exhaustStyle: 'twin',
+        trimStyle: 'stripe',
+      },
+      slotIndex: 2,
+      aiSkill: 0.88,
+    });
+    drone1.abilityCooldown = 999;
+    drone2.abilityCooldown = 999;
+
+    this.racers = [player, drone1, drone2];
+    this.spawnRigsForRacers();
+    this.raceTime = 0;
+    this.prevPlayerRank = 1;
+    this.voiceDirector.reset();
+    this.activeVoiceCallout = null;
+    this.voiceCalloutTimer = 0;
+    this.remoteStateMap.clear();
+    this.keys.clear();
+    this.camInitialized = false;
+    this.mode = 'playing';
+    this.countdownTimer = 0;
+    this.audio.setRaceBgmActive(true);
+
+    this.tutorialActive = true;
+    this.tutorialCompleted = false;
+    this.applyTutorialDrill(0);
+    this.syncRacerTransforms(0.016);
+    this.emitHud();
+  }
+
+  public skipTutorialDrill(): void {
+    if (!this.tutorialActive || this.tutorialCompleted) return;
+    if (this.tutorialDrillIndex + 1 >= TUTORIAL_DRILLS.length) {
+      this.completeTutorialMockRace();
+    } else {
+      this.applyTutorialDrill(this.tutorialDrillIndex + 1);
     }
+  }
+
+  public exitTutorialRace(startRealRace = false): void {
+    const targetMap = this.currentMapId;
+    this.clearTutorialSession(true);
+    if (startRealRace) {
+      this.startOfflineRace(false, targetMap);
+    } else {
+      this.setMode('title');
+    }
+  }
+
+  private clearTutorialSession(restoreCustom: boolean): void {
+    this.tutorialActive = false;
+    this.tutorialDrillIndex = 0;
+    this.tutorialActionTriggered = false;
+    this.tutorialDwellTimer = 0;
+    this.tutorialCompleted = false;
+    if (restoreCustom && this.tutorialSavedCustom) {
+      this.customization = { ...this.tutorialSavedCustom };
+      this.tutorialSavedCustom = null;
+    }
+  }
+
+  private rebuildPlayerTutorialRig(player: RacerEntity): void {
+    const oldRig = this.rigs.get(player.id);
+    if (oldRig) {
+      this.scene.remove(oldRig.root);
+      oldRig.dispose();
+    }
+    const nextRig = buildKartRig(player.customization, {
+      carbonMap: this.textures.carbonMap,
+      tireTreadMap: this.textures.tireTreadMap,
+      suitFabricMap: this.textures.suitFabricMap,
+      brushedMetalMap: this.textures.brushedMetalMap,
+      metalNormal: this.textures.metalNormal,
+      metalRough: this.textures.metalRough,
+      contactShadowMap: this.textures.contactShadowMap,
+    });
+    this.rigs.set(player.id, nextRig);
+    this.scene.add(nextRig.root);
+  }
+
+  private markTutorialActionTriggered(banner: string): void {
+    if (!this.tutorialActive || this.tutorialCompleted || this.tutorialActionTriggered) return;
+    const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
+    if (!drill) return;
+    this.tutorialActionTriggered = true;
+    this.tutorialDwellTimer = drill.dwellSeconds;
+    this.showBanner(banner, 'boost', drill.dwellSeconds);
+    this.emitHud();
+  }
+
+  private getTutorialFormationOffsets(
+    formation: TutorialFormation,
+    playerLat: number,
+  ): [{ ds: number; lat: number }, { ds: number; lat: number }] {
+    const clampLat = (v: number) => Math.max(-WALL_HALF_WIDTH + 1.4, Math.min(WALL_HALF_WIDTH - 1.4, v));
+    switch (formation) {
+      case 'ahead_far':
+        return [
+          { ds: 24, lat: clampLat(playerLat * 0.45) },
+          { ds: 36, lat: clampLat(playerLat >= 0 ? -2.6 : 2.6) },
+        ];
+      case 'ahead_close':
+        return [
+          { ds: 10.5, lat: clampLat(playerLat) },
+          { ds: 15.5, lat: clampLat(playerLat >= 0 ? -2.8 : 2.8) },
+        ];
+      case 'flank_near':
+        return [
+          { ds: 5.5, lat: clampLat(playerLat - 3.6) },
+          { ds: 6.5, lat: clampLat(playerLat + 3.6) },
+        ];
+      case 'chase_behind':
+        return [
+          { ds: -9.5, lat: clampLat(playerLat) },
+          { ds: -16.5, lat: clampLat(playerLat >= 0 ? -2.5 : 2.5) },
+        ];
+      case 'open':
+      default:
+        return [
+          { ds: 44, lat: -3.6 },
+          { ds: 52, lat: 3.6 },
+        ];
+    }
+  }
+
+  private positionTrainingBots(formation: TutorialFormation, player: RacerEntity): void {
+    const offsets = this.getTutorialFormationOffsets(formation, player.lat);
+    const drones = this.racers.filter((r) => !r.isPlayer);
+    drones.forEach((drone, idx) => {
+      const target = offsets[idx] ?? offsets[0];
+      drone.s = Math.max(START_S + 4, player.s + target.ds);
+      drone.lat = target.lat;
+      drone.latVel = 0;
+      drone.aiTargetLat = target.lat;
+      drone.speed = Math.max(30, player.speed);
+      drone.crash = null;
+      drone.spinTimer = 0;
+      drone.flipTimer = 0;
+      drone.heldWeapon = null;
+      drone.abilityCooldown = 999;
+      drone.shieldTimer = 0;
+      drone.invulnTimer = 0;
+    });
+  }
+
+  private applyTutorialDrill(index: number): void {
+    const drill = TUTORIAL_DRILLS[index];
+    const player = this.racers.find((r) => r.isPlayer);
+    if (!drill || !player) return;
+
+    this.tutorialDrillIndex = index;
+    this.tutorialActionTriggered = false;
+    this.tutorialDwellTimer = 0;
+    this.clearTransientCombatActors();
+
+    player.crash = null;
+    player.spinTimer = 0;
+    player.flipTimer = 0;
+    player.heldWeapon = null;
+    player.abilityCooldown = 0;
+    player.gatlingTimer = 0;
+    player.ramPlowTimer = 0;
+    player.phaseTimer = 0;
+    player.napalmTimer = 0;
+    player.harpoonTimer = 0;
+    player.empFlashTimer = 0;
+    player.shieldTimer = 0;
+    player.boostTimer = 0;
+    player.driftCharge = 0;
+    player.speed = Math.max(32, player.speed);
+
+    if (drill.characterId) {
+      const nextChar = getCharacter(drill.characterId);
+      const base = this.tutorialSavedCustom ?? this.customization;
+      if (
+        player.customization.characterId !== nextChar.id ||
+        player.customization.paintId !== nextChar.defaultPaint
+      ) {
+        player.customization = {
+          ...base,
+          characterId: nextChar.id,
+          paintId: nextChar.defaultPaint,
+        };
+        this.rebuildPlayerTutorialRig(player);
+      }
+      this.audio.playUiTick();
+      const sparkPos = this.racerWorldPos(player, 0, 0, 0.7);
+      this.spawnBurst(sparkPos, new THREE.Color(nextChar.accentColor).getHex(), 16);
+      this.showBanner(nextChar.abilityName.toUpperCase(), 'info', 1.3);
+    } else if (this.tutorialSavedCustom && player.customization.characterId !== this.tutorialSavedCustom.characterId) {
+      player.customization = { ...this.tutorialSavedCustom };
+      this.rebuildPlayerTutorialRig(player);
+    }
+
+    if (drill.weaponId) {
+      player.heldWeapon = drill.weaponId;
+      this.pickupRevealWeapon = drill.weaponId;
+      this.pickupRevealTimer = 1.4;
+      this.audio.playPickup();
+      if (drill.weaponId === 'repair') {
+        player.empFlashTimer = 4.0;
+      }
+      const burstPos = this.racerWorldPos(player, 0, 0, 0.9);
+      this.spawnBurst(burstPos, new THREE.Color(getWeapon(drill.weaponId).color).getHex(), 14);
+    }
+
+    this.positionTrainingBots(drill.formation, player);
+    this.emitHud();
+  }
+
+  private completeTutorialMockRace(): void {
+    const player = this.racers.find((r) => r.isPlayer);
+    this.tutorialCompleted = true;
+    this.tutorialActionTriggered = true;
+    if (player && this.tutorialSavedCustom) {
+      player.customization = { ...this.tutorialSavedCustom };
+      this.rebuildPlayerTutorialRig(player);
+    }
+    this.audio.playFinish();
+    this.showBanner('PROVING GROUND COMPLETE!', 'boost', 2.4);
+    this.emitHud();
+  }
+
+  private stepTutorialSimulation(dt: number): void {
+    const player = this.racers.find((r) => r.isPlayer);
+    if (!player) return;
+
+    // Seamless downhill loop so player never prematurely crosses the race finish line
+    if (player.s >= FINISH_S - 260) {
+      const shift = player.s - (START_S + 85);
+      for (const r of this.racers) r.s = Math.max(START_S + 10, r.s - shift);
+      for (const rk of this.rockets) rk.s -= shift;
+      for (const ol of this.oils) ol.s -= shift;
+      for (const sb of this.sawblades) sb.s -= shift;
+      for (const mt of this.mortars) {
+        mt.startS -= shift;
+        mt.targetS -= shift;
+      }
+      this.resetWorldObjects();
+      this.obstacleCooldowns.clear();
+    }
+
+    if (player.crash) {
+      player.crash = null;
+      player.spinTimer = 0;
+    }
+
+    if (this.tutorialCompleted) return;
+    const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
+    if (!drill) return;
+
+    if (!this.tutorialActionTriggered) {
+      if (drill.weaponId && !player.heldWeapon) {
+        player.heldWeapon = drill.weaponId;
+      }
+      if (drill.abilityId) {
+        player.abilityCooldown = 0;
+      }
+      if (drill.weaponId === 'repair') {
+        player.empFlashTimer = Math.max(player.empFlashTimer, 1.5);
+      }
+
+      // Pace Training Drones cleanly within demonstration range of the player
+      const offsets = this.getTutorialFormationOffsets(drill.formation, player.lat);
+      const drones = this.racers.filter((r) => !r.isPlayer);
+      drones.forEach((drone, idx) => {
+        if (drone.crash || drone.spinTimer > 0) return;
+        const target = offsets[idx] ?? offsets[0];
+        const desiredS = Math.max(START_S + 4, player.s + target.ds);
+        const sError = desiredS - drone.s;
+        if (Math.abs(sError) > 16) {
+          drone.s += Math.sign(sError) * Math.min(Math.abs(sError) - 8, 42 * dt);
+        }
+        const desiredSpeed = Math.max(20, player.speed + Math.max(-14, Math.min(18, sError * 1.4)));
+        drone.speed += (desiredSpeed - drone.speed) * Math.min(1, 6 * dt);
+        drone.heldWeapon = null;
+        drone.abilityCooldown = 999;
+      });
+    } else {
+      this.tutorialDwellTimer -= dt;
+      if (this.tutorialDwellTimer <= 0) {
+        if (this.tutorialDrillIndex + 1 >= TUTORIAL_DRILLS.length) {
+          this.completeTutorialMockRace();
+        } else {
+          this.applyTutorialDrill(this.tutorialDrillIndex + 1);
+        }
+      }
+    }
+  }
+
+  public startMultiplayerRace(localPlayerId: string, lobbyPlayers: PlayerLobbyInfo[], mapId?: MapId, edition = newYearEdition()): void {
+    this.clearTutorialSession(true);
+    this.audio.unlock();
+    this.setMap(mapId ?? this.currentMapId, false, edition);
     this.isMultiplayer = true;
     this.playerId = localPlayerId;
     this.clearRaceActors();
@@ -1887,7 +2280,7 @@ export class GameEngine {
     this.voiceCalloutTimer = 0;
     this.keys.clear();
     this.camInitialized = false;
-    this.replayRecorder.start(this.racers, this.currentMapId);
+    this.replayRecorder.start(this.racers, this.currentMapId, this.edition);
     this.beginGrid();
     this.syncRacerTransforms(0);
     this.emitHud();
@@ -1931,14 +2324,15 @@ export class GameEngine {
     this.startLights(seconds);
   }
 
-  public triggerMultiplayerGo(): void {
+  public triggerMultiplayerGo(startAt = Date.now()): void {
     if (!this.isMultiplayer || (this.mode !== 'intro' && this.mode !== 'countdown')) return;
     if (this.mode === 'intro') this.endGrid();
     this.countdownTimer = 0;
+    this.raceTime = THREE.MathUtils.clamp((Date.now() - startAt) / 1000, 0, 1);
     this.mode = 'playing';
     this.audio.playCountdown(true);
     this.audio.setRaceBgmActive(true);
-    this.showBanner('GO!', 'boost', 1.2);
+    this.showStartBanner(1.2);
     this.emitHud();
   }
 
@@ -1956,6 +2350,7 @@ export class GameEngine {
     const owner = this.racers.find((r) => r.id === event.ownerId);
     const hoverH = owner ? this.getKartHoverHeight(owner, this.raceTime) : this.isAirMap() ? 0.9 : 0;
     const evPos = roadToWorld(event.s, event.lat, 0.75 + hoverH);
+    if (event.weaponId) this.spawnWeaponFlash(event.weaponId, evPos);
     if (event.kind === 'oil') {
       this.spawnOilSlick(event.eventId, event.ownerId, event.s, event.lat);
       this.audio.playWeaponFire('oil', evPos);
@@ -2044,6 +2439,7 @@ export class GameEngine {
         if (event.abilityId === 'harpoon') owner.harpoonTimer = def.abilityDuration;
         if (event.abilityId === 'napalm') owner.napalmTimer = def.abilityDuration;
         this.audio.playAbility(event.abilityId, evPos);
+        this.spawnAbilityFlash(event.abilityId, event.s, event.lat, hoverH);
         const abHex = new THREE.Color(def.accentColor).getHex();
         this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: event.abilityId, eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: abHex });
         this.recordCombatBroadcast({
@@ -2140,6 +2536,12 @@ export class GameEngine {
     const player = this.racers.find((r) => r.isPlayer);
     if (!player || !player.heldWeapon || player.crash || player.finished || this.mode !== 'playing') return;
     const weapon = player.heldWeapon;
+    if (this.tutorialActive && !this.tutorialCompleted) {
+      const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
+      if (drill?.targetKind === 'weapon' && !this.tutorialActionTriggered) {
+        this.markTutorialActionTriggered(`${getWeapon(weapon).name.toUpperCase()} FIRED!`);
+      }
+    }
     player.heldWeapon = null;
     this.fireWeapon(player, weapon);
     this.emitHud();
@@ -2155,12 +2557,19 @@ export class GameEngine {
     const fired = activateCharacterAbility(racer);
     if (!fired) return;
     const def = getCharacter(racer.customization.characterId);
+    if (this.tutorialActive && !this.tutorialCompleted && racer.isPlayer) {
+      const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
+      if (drill?.targetKind === 'ability' && !this.tutorialActionTriggered) {
+        this.markTutorialActionTriggered(`${def.abilityName.toUpperCase()} ACTIVE!`);
+      }
+    }
     const abPos = this.racerWorldPos(racer, -1.2, 0, 0.45);
     this.audio.playAbility(fired, racer.isPlayer ? undefined : abPos);
     if (racer.isPlayer) {
       this.trauma = Math.min(1, this.trauma + 0.32);
-      this.showBanner(`${def.abilityName.toUpperCase()}!`, 'boost', 1.4);
+      this.abilityCue = { driver: def.id, startedAt: this.raceTime, locked: false };
     }
+    this.spawnAbilityFlash(fired, racer.s, racer.lat, this.getKartHoverHeight(racer, this.raceTime));
     this.triggerVoice(racer, 'ability');
     const abHex = new THREE.Color(def.accentColor).getHex();
     this.spawnBurst(abPos, abHex, 16);
@@ -2224,6 +2633,7 @@ export class GameEngine {
         tone: 'fired',
       });
       if (closest) {
+        if (racer.isPlayer && this.abilityCue) this.abilityCue.locked = true;
         racer.speed = Math.min(racer.speed + 10.5, Math.max(racer.speed, closest.speed + 6));
         this.spawnHarpoonTether(racer.id, closest.id);
         this.resolveCombatHit(racer, closest, 'harpoon', `${eventId}-hp`, 0.72);
@@ -2268,6 +2678,7 @@ export class GameEngine {
     racer.weaponAnimKind = weapon;
     const firePos = racer.isPlayer ? undefined : this.racerWorldPos(racer, 0, 0, 0.9);
     this.audio.playWeaponFire(weapon, firePos);
+    this.spawnWeaponFlash(weapon, this.racerWorldPos(racer, weapon === 'rocket' ? 1.5 : -1.3, 0, .86));
     const eventId = `wp-${racer.id}-${weapon}-${Math.floor(this.raceTime * 1000)}-${Math.floor(Math.random() * 999)}`;
 
     if (weapon === 'turbo') {
@@ -2289,7 +2700,8 @@ export class GameEngine {
 
     if (weapon === 'repair') {
       racer.spinTimer = 0;
-      racer.shieldTimer = Math.max(racer.shieldTimer, 1.8);
+      racer.empFlashTimer = 0;
+      racer.shieldTimer = Math.max(racer.shieldTimer, 2.1);
       racer.invulnTimer = Math.max(racer.invulnTimer, 0.5);
       if (racer.isPlayer) this.showBanner('REPAIRED & SHIELDED', 'boost', 1.0);
       const rp = this.racerWorldPos(racer, 0, 0, 0.8);
@@ -3190,7 +3602,7 @@ export class GameEngine {
   }
 
   private spawnMortar(eventId: string, ownerId: string, s: number, lat: number): void {
-    const targetS = Math.min(4360, s + 26);
+    const targetS = Math.min(PROJECTILE_LIMIT - 20, s + 26);
     const targetPos = roadToWorld(targetS, lat, 0.08);
     const shellMesh = new THREE.Mesh(
       new THREE.LatheGeometry([[0,-.68],[.18,-.68],[.17,-.44],[.3,-.24],[.31,.17],[.26,.38],[.095,.65],[0,.69]]
@@ -3236,11 +3648,29 @@ export class GameEngine {
     }
   }
 
+  private spawnAbilityFlash(id: AbilityId, s: number, lat: number, lift: number): void {
+    if (this.comfort.reducedMotion) return;
+    const map = this.textures.abilityMaps[id];
+    const forward = id === 'gatling' || id === 'ramPlow' || id === 'harpoon' || id === 'sawblade';
+    const split = id === 'gatling' || id === 'napalm';
+    const offset = forward ? 2.25 : -1.5;
+    const height = lift + (id === 'mortar' ? 1.65 : .74);
+    const size = split ? 1.65 : id === 'cryoNova' ? 5.6 : 3.2;
+    this.spawnBlast(roadToWorld(s + offset, lat + (split ? .66 : 0), height), size, .38, 0xffffff, map);
+    if (split) this.spawnBlast(roadToWorld(s + offset, lat - .66, height), size, .38, 0xffffff, map);
+  }
+
+  private spawnWeaponFlash(weapon: WeaponId, pos: { x: number; y: number; z: number }): void {
+    const wide = weapon === 'shock' || weapon === 'sonic';
+    this.spawnBlast(pos, wide ? 4.6 : 2.7, wide ? .39 : .29, 0xffffff, this.textures.weaponMaps[weapon]);
+  }
+
   private spawnBlast(
     pos: { x: number; y: number; z: number },
     endScale: number,
     duration = 0.5,
     tintHex = 0xffffff,
+    map: THREE.Texture = this.textures.explosionBlastMap,
   ): void {
     const slot = this.blastSprites[this.blastCursor];
     this.blastCursor = (this.blastCursor + 1) % this.blastSprites.length;
@@ -3263,6 +3693,7 @@ export class GameEngine {
     );
     slot.sprite.scale.setScalar(slot.startScale);
     const mat = slot.sprite.material as THREE.SpriteMaterial;
+    mat.map = map;
     mat.color.setHex(tintHex);
     mat.rotation = Math.random() * Math.PI * 2;
     mat.opacity = slot.baseOpacity;
@@ -3419,6 +3850,14 @@ export class GameEngine {
     this.electricArcs.push({ group, age: 0, duration, maxScale });
   }
 
+  private showStartBanner(duration: number): void {
+    if (this.currentMapId === 'horizon' && this.edition) {
+      this.showBanner(`GO!  •  HAPPY NEW YEAR ${this.edition}`, 'boost', 2);
+    } else {
+      this.showBanner('GO!', 'boost', duration);
+    }
+  }
+
   private showBanner(text: string, tone: 'info' | 'boost' | 'hit' | 'warn', seconds: number): void {
     this.bannerText = text;
     this.bannerTone = tone;
@@ -3452,7 +3891,7 @@ export class GameEngine {
   private isAirMap(): boolean {
     const activeMap =
       this.mode === 'replay' ? (this.lastReplay?.mapId ?? this.currentMapId) : this.currentMapId;
-    return activeMap === 'air';
+    return !!MAPS[activeMap]?.airborne;
   }
 
   private updateShowcasePlacement(): void {
@@ -3475,15 +3914,11 @@ export class GameEngine {
     this.showcaseRig.shadowDisc.scale.setScalar(airborne ? 0.84 : 1);
     this.showcaseRig.wheelSpinners.forEach((spinner, i) => {
       spinner.rotation.order = 'ZYX';
+      this.showcaseRig!.wheelPivots[i].position.y = this.showcaseRig!.wheelRadii[i] * (airborne ? .82 : 1);
       spinner.rotation.x = airborne ? this.titleTime * 18 + i * 0.8 : 0;
       spinner.rotation.z = airborne ? -this.showcaseRig!.wheelSides[i] * Math.PI * 0.44 : 0;
     });
-    this.showcaseRig.hoverThrusters.forEach((t, i) => {
-      t.visible = airborne;
-      if (airborne) {
-        t.scale.set(1, 0.88 + Math.sin(this.titleTime * 28 + i) * 0.18, 1);
-      }
-    });
+    updateJets(this.showcaseRig.hoverThrusters, airborne, this.titleTime, .12);
   }
 
   private spawnRigsForRacers(): void {
@@ -3512,6 +3947,7 @@ export class GameEngine {
   }
 
   private clearTransientCombatActors(): void {
+    this.abilityCue = null;
     this.audio.stopAllMissileScreeches();
     this.rockets.forEach((rk) => {
       this.scene.remove(rk.mesh);
@@ -3610,6 +4046,28 @@ export class GameEngine {
   }
 
   private getAIInput(ai: RacerEntity, dt: number): ControlInput {
+    if (this.tutorialActive) {
+      const player = this.racers.find((r) => r.isPlayer);
+      const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
+      const drones = this.racers.filter((r) => !r.isPlayer);
+      const droneIdx = Math.max(0, drones.indexOf(ai));
+      if (player && drill) {
+        const offsets = this.getTutorialFormationOffsets(drill.formation, player.lat);
+        const target = offsets[droneIdx] ?? offsets[0];
+        ai.aiTargetLat = target.lat;
+      }
+      ai.heldWeapon = null;
+      ai.abilityCooldown = 999;
+      const diff = ai.aiTargetLat - ai.lat;
+      return {
+        throttle: true,
+        brake: false,
+        left: diff < -0.45,
+        right: diff > 0.45,
+        drift: false,
+      };
+    }
+
     const sp = sampleTrack(ai.s + 22);
     ai.aiLaneTimer -= dt;
     if (ai.aiLaneTimer <= 0) {
@@ -3746,16 +4204,6 @@ export class GameEngine {
       if (mat.map) mat.map.offset.y -= dt * 1.4;
     });
 
-    // Animate molten lava UV flow on Volcano map
-    if (this.world.lavaMats) {
-      this.world.lavaMats.forEach((lm) => {
-        if (lm.map) {
-          lm.map.offset.y -= dt * 0.08;
-          lm.map.offset.x += dt * 0.025;
-        }
-      });
-    }
-
     // Animate dynamic map obstacles (sweeping cyberpunk laser gates, pulsing magma geysers)
     if (this.world.obstacles && this.world.obstacles.length > 0) {
       const obsTime = this.mode === 'replay' ? this.replayTime : (this.mode === 'playing' ? this.raceTime : this.titleTime);
@@ -3794,15 +4242,29 @@ export class GameEngine {
       c.group.scale.setScalar(Math.max(0.001, scale));
       c.beacon.visible = c.respawnAt <= visualTime;
       c.groundMarkers.forEach(marker => { marker.visible = c.beacon.visible; });
-      c.group.rotation.y = this.comfort.reducedMotion ? 0 : visualTime * 0.55 + c.index * 0.7;
-      c.group.position.y = c.baseY + (this.comfort.reducedMotion ? 0 : Math.sin(visualTime * 2 + c.index) * 0.08);
-      c.core.rotation.x = this.comfort.reducedMotion ? 0.8 : 0.8 + Math.sin(visualTime * 1.3) * 0.25;
+      if (this.comfort.reducedMotion) {
+        c.group.rotation.set(0, 0, 0);
+        c.group.position.y = c.baseY;
+        c.core.rotation.set(0.5, 0, 0);
+      } else {
+        c.group.rotation.y = visualTime * 0.9 + c.index * 0.7;
+        c.group.rotation.z = Math.sin(visualTime * 1.5 + c.index) * 0.07;
+        c.group.position.y = c.baseY + Math.sin(visualTime * 2.4 + c.index) * 0.14;
+        c.core.rotation.x = 0.6 + Math.sin(visualTime * 1.4 + c.index) * 0.35;
+        c.core.rotation.y = -visualTime * 1.65;
+        const padRing = c.groundMarkers[0];
+        if (padRing) {
+          padRing.scale.setScalar(1 + 0.08 * Math.sin(visualTime * 3.4 + c.index));
+        }
+      }
     });
 
     if (this.showcaseRig?.root.visible && !this.comfort.reducedMotion) {
       const { headPivot, gunnerHeadPivot } = this.showcaseRig;
       headPivot.rotation.set(0.025 * Math.sin(this.titleTime * 2), 0.17 * Math.sin(this.titleTime), 0);
       gunnerHeadPivot.rotation.y = 0.38 * Math.cos(this.titleTime * 1.3);
+      this.showcaseRig.driverAvatar?.sync();
+      this.showcaseRig.rearAvatar?.sync();
     }
     if (this.mode === 'title' || this.mode === 'lobby') {
       this.titleTime += dt;
@@ -3853,7 +4315,7 @@ export class GameEngine {
           this.mode = 'playing';
           this.audio.playCountdown(true);
           this.audio.setRaceBgmActive(true);
-          this.showBanner('GO!', 'boost', 1.15);
+          this.showStartBanner(1.15);
           this.emitHud();
         }
       }
@@ -3924,7 +4386,31 @@ export class GameEngine {
     this.camera.getWorldDirection(_vecA);
     this.audio.updateListener(this.camera.position, _vecA, this.camera.up);
     this.syncActiveMissileAudio();
-    this.renderer.render(this.scene, this.camera);
+    const celebrationTime = this.mode === 'replay' ? this.replayTime :
+      this.mode === 'countdown' ? -this.countdownTimer :
+      this.mode === 'intro' ? -4 :
+      this.mode === 'title' || this.mode === 'garage' || this.mode === 'lobby' ? this.titleTime : this.raceTime;
+    const activePlayback = this.mode === 'playing' || (this.mode === 'replay' && this.replayPlaying);
+    this.world.updateCaldera?.(visualTime, this.comfort.reducedMotion, this.focusQuality, this.camera.position);
+    const report = this.world.celebrate?.(celebrationTime, this.comfort.reducedMotion, this.focusQuality,
+      this.camera.position, activePlayback);
+    if (report) this.audio.playFirework(report);
+    // Keep the local shadow volume centered during previews, boarding and replay seeks too.
+    const anchor = sampleTrack((focusRacer?.s ?? START_S) + 12).pos;
+    const grid = 76 / this.dirLight.shadow.mapSize.x;
+    this.dirLight.target.position.set(
+      Math.round(anchor.x / grid) * grid,
+      Math.round(anchor.y / grid) * grid,
+      Math.round(anchor.z / grid) * grid,
+    );
+    this.dirLight.position.copy(this.dirLight.target.position).addScaledVector(this.world.skySunDir, 160);
+    if (this.effects) {
+      const blur = activePlayback ? speedBlur(focusSpeedKmh, this.comfort.reducedMotion) : 0;
+      this.effects.render(this.renderer, this.scene, this.camera, this.focusUniforms.uFocusOuter.value,
+        blur, this.focusQuality === 'ultra');
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.095) {
@@ -3937,6 +4423,7 @@ export class GameEngine {
 
   private stepRaceSimulation(dt: number): void {
     this.raceTime += dt;
+    if (this.abilityCue && this.raceTime - this.abilityCue.startedAt >= CUE_SECONDS) this.abilityCue = null;
     this.combatFeed = pruneCombatFeed(this.combatFeed, this.raceTime);
 
     for (const r of this.racers) {
@@ -3965,8 +4452,14 @@ export class GameEngine {
           this.spawnBurst(bp, 0x38bdf8, 16);
           this.spawnShockwave(bp, 0x38bdf8, 4.2, 0.36);
           this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'boost', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0x38bdf8 });
+          if (this.tutorialActive && !this.tutorialCompleted) {
+            const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
+            if (drill?.targetKind === 'drift' && !this.tutorialActionTriggered) {
+              this.markTutorialActionTriggered('DRIFT BOOST MASTERED!');
+            }
+          }
         }
-        if (res.finishedNow) {
+        if (res.finishedNow && !this.tutorialActive) {
           this.audio.playFinish();
           this.triggerVoice(r, 'finish');
           const celebration: GestureEvent = { racerId: r.id, kind: 'celebrate',
@@ -4295,7 +4788,7 @@ export class GameEngine {
       sb.mesh.rotation.y += dt * 26;
       if (Math.random() < 0.45) this.spawnBurst(pos, 0xfef08a, 1);
 
-      let remove = sb.ttl <= 0 || sb.s >= 4380;
+      let remove = sb.ttl <= 0 || sb.s >= PROJECTILE_LIMIT;
       for (const r of this.racers) {
         if (r.id === sb.ownerId) continue;
         if (r.s < prevS - 2.2 || r.s > sb.s + 2.4) continue;
@@ -4417,7 +4910,7 @@ export class GameEngine {
 
       this.stepRocketVisualTrail(rk, prevS, dt);
 
-      let exploded = rk.ttl <= 0 || rk.s >= 4380;
+      let exploded = rk.ttl <= 0 || rk.s >= PROJECTILE_LIMIT;
       const minSweep = prevS - 2.6;
       const maxSweep = rk.s + 2.8;
 
@@ -4631,8 +5124,14 @@ export class GameEngine {
       }
     }
 
+    if (this.tutorialActive) {
+      this.stepTutorialSimulation(dt);
+    }
+
     computeRanks(this.racers);
-    this.replayRecorder.recordFrame(this.raceTime, this.racers);
+    if (!this.tutorialActive) {
+      this.replayRecorder.recordFrame(this.raceTime, this.racers);
+    }
 
     // Engine audio & overtake voice feedback for player
     const player = this.racers.find((r) => r.isPlayer);
@@ -4671,20 +5170,6 @@ export class GameEngine {
         this.audio.updateRivalEngine(0, false, false);
       }
 
-      // Move stabilized directional shadow frustum ahead of player kart inside the focus sphere
-      const shadowSp = sampleTrack(player.s + 12);
-      const texelGrid = 0.25;
-      const sx = Math.round(shadowSp.pos.x / texelGrid) * texelGrid;
-      const sy = Math.round(shadowSp.pos.y / texelGrid) * texelGrid;
-      const sz = Math.round(shadowSp.pos.z / texelGrid) * texelGrid;
-      this.dirLight.position.set(
-        this.world.skySunDir.x * 160 + sx,
-        this.world.skySunDir.y * 160 + sy,
-        this.world.skySunDir.z * 160 + sz,
-      );
-      this.dirLight.target.position.set(sx, sy, sz);
-      this.dirLight.target.updateMatrixWorld();
-
       // Emit multiplayer state at ~15Hz
       if (this.isMultiplayer) {
         this.netEmitAccum += dt;
@@ -4719,6 +5204,9 @@ export class GameEngine {
       const sp = sampleTrack(r.s);
       const worldPos = roadToWorld(r.s, r.lat, 0.02);
       rig.root.position.set(worldPos.x, worldPos.y, worldPos.z);
+      const near = rig.root.position.distanceToSquared(this.camera.position) < this.focusUniforms.uFocusInner.value ** 2;
+      rig.driverAvatar?.setDetail(near);
+      rig.rearAvatar?.setDetail(near);
 
       _mat4.makeBasis(
         _vecA.set(sp.right.x, sp.right.y, sp.right.z),
@@ -4796,12 +5284,12 @@ export class GameEngine {
       }
       if (!r.crash && rig.driverGroup.parent !== rig.bodyGroup) {
         rig.bodyGroup.add(rig.driverGroup);
-        rig.driverGroup.position.set(0, 0.56, 0.14);
+        rig.driverGroup.position.set(0, 0.52, 0.12);
         rig.driverGroup.rotation.set(0, 0, 0);
       }
       if (!r.crash && rig.gunnerGroup.parent !== rig.bodyGroup) {
         rig.bodyGroup.add(rig.gunnerGroup);
-        rig.gunnerGroup.position.set(0, 0.62, 0.78);
+        rig.gunnerGroup.position.copy(REAR_SEAT);
         rig.gunnerGroup.rotation.set(0, 0, 0);
       }
       updateKartWheels(rig, r, airborne, now);
@@ -4834,15 +5322,8 @@ export class GameEngine {
         s.rotation.x = 0.08 + Math.sin(now * 16 + i * 1.4) * (0.06 + Math.min(0.24, r.speed * 0.004));
       });
 
-      // Boost flame cones
       const flameOn = r.boostTimer > 0 || r.napalmTimer > 0 || r.ramPlowTimer > 0;
-      rig.flameMeshes.forEach((f) => {
-        f.visible = flameOn;
-        if (flameOn) {
-          const fl = 0.8 + Math.sin(now * 45) * 0.25;
-          f.scale.set(fl, fl * 1.2, fl);
-        }
-      });
+      updateJets(rig.flameMeshes, flameOn, now, r.speed / 70);
 
       // Death Race ability visual contraptions (keep shield & discharge anchored to flying kart height on Air map)
       const effectLiftY = r.crash || r.flipTimer > 0 ? 0 : hoverHeight;
@@ -4883,6 +5364,10 @@ export class GameEngine {
 
       // Phase slip ghost transparency & impact/crash emissive cue
       const isGhost = r.phaseTimer > 0;
+      if (rig.brakeLamp) {
+        const braking = this.mode === 'playing' && r.isPlayer ? this.getPlayerInput().brake : r.bodyPitch > .025;
+        rig.brakeLamp.emissiveIntensity = braking ? 4.8 : .72;
+      }
       rig.bodyMaterials.forEach((mat) => {
         mat.transparent = isGhost;
         mat.opacity = isGhost ? 0.45 : 1.0;
@@ -5338,6 +5823,7 @@ export class GameEngine {
       abilityCooldown: player?.abilityCooldown ?? 0,
       abilityMaxCooldown: def.abilityCooldown,
       abilityActiveLabel,
+      abilityCue: this.abilityCue,
       topSpeedKmh: player?.topSpeedKmh ?? 0,
       hitsLanded: player?.hitsLanded ?? 0,
       muted: this.audio.isMuted(),
@@ -5355,6 +5841,7 @@ export class GameEngine {
       cameraStyle: this.cameraStyle,
       isMultiplayer: this.isMultiplayer,
       currentMapId: this.currentMapId,
+      edition: this.edition,
       standings,
       minimapRacers,
       bannerText: this.bannerText,
@@ -5364,6 +5851,17 @@ export class GameEngine {
         this.pickupRevealWeapon && this.pickupRevealTimer > 0
           ? { weaponId: this.pickupRevealWeapon, remaining: this.pickupRevealTimer }
           : null,
+      tutorial: this.tutorialActive
+        ? {
+            active: true,
+            completed: this.tutorialCompleted,
+            drillIndex: this.tutorialDrillIndex,
+            totalDrills: TUTORIAL_DRILLS.length,
+            drill: TUTORIAL_DRILLS[Math.min(this.tutorialDrillIndex, TUTORIAL_DRILLS.length - 1)],
+            actionTriggered: this.tutorialActionTriggered,
+            triggerBanner: this.tutorialCompleted ? 'PROVING GROUND COMPLETE' : this.bannerText,
+          }
+        : null,
       hasReplay: this.hasReplay(),
       replayTime: this.replayTime,
       replayDuration: this.lastReplay?.duration ?? 0,
@@ -5522,6 +6020,82 @@ export class GameEngine {
     }
   }
 
+  /**
+   * Renders authentic transparent 3D WebGL PNG icons for all 8 weapons and 8 special abilities.
+   */
+  public captureWeaponAndAbilityThumbnails(): {
+    weapons: Record<string, string>;
+    abilities: Record<string, string>;
+  } {
+    if (this.destroyed) return { weapons: {}, abilities: {} };
+    if (this.weaponThumbCache.size >= 8 && this.abilityThumbCache.size >= 8) {
+      return {
+        weapons: Object.fromEntries(this.weaponThumbCache),
+        abilities: Object.fromEntries(this.abilityThumbCache),
+      };
+    }
+    const result = renderWeaponAndAbilityThumbnails(
+      this.renderer,
+      this.scene.environment,
+      this.textures,
+    );
+    Object.entries(result.weapons).forEach(([k, v]) => this.weaponThumbCache.set(k, v));
+    Object.entries(result.abilities).forEach(([k, v]) => this.abilityThumbCache.set(k, v));
+    return result;
+  }
+
+  /**
+   * Progressively captures real 3D WebGL screenshots of every available map without stalling boot.
+   */
+  public captureMapThumbnailsAsync(
+    onCaptured: (mapId: MapId, url: string) => void,
+  ): () => void {
+    let cancelled = false;
+    let timerId = 0;
+
+    for (const [id, url] of this.mapThumbCache.entries()) {
+      onCaptured(id, url);
+    }
+
+    const queue = availableMaps(this.edition)
+      .map((m) => m.id)
+      .filter((id) => !this.mapThumbCache.has(id));
+
+    // Put active world first so it captures instantaneously with zero extra build
+    queue.sort((a, b) => (a === this.currentMapId ? -1 : b === this.currentMapId ? 1 : 0));
+
+    const step = () => {
+      if (cancelled || this.destroyed || queue.length === 0) return;
+      if (['playing', 'countdown', 'intro'].includes(this.mode)) {
+        timerId = window.setTimeout(step, 350);
+        return;
+      }
+      const nextId = queue.shift()!;
+      const url = captureMapThumbnail(
+        this.renderer,
+        nextId,
+        this.textures,
+        this.pmremCache,
+        this.edition,
+        this.currentMapId,
+        this.world,
+      );
+      if (url && !cancelled && !this.destroyed) {
+        this.mapThumbCache.set(nextId, url);
+        onCaptured(nextId, url);
+      }
+      if (queue.length > 0 && !cancelled && !this.destroyed) {
+        timerId = window.setTimeout(step, 45);
+      }
+    };
+
+    timerId = window.setTimeout(step, 20);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }
+
   public dispose(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.frameId);
@@ -5555,6 +6129,7 @@ export class GameEngine {
     this.pmremCache.clear();
     this.audio.dispose();
     this.motionQuery.removeEventListener('change', this.onMotionChange);
+    this.effects?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

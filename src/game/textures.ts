@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { createAbilityTextures } from './abilityEffects';
+import { createWeaponTextures } from './weaponTextures';
 import { CHARACTERS, type CharacterDef } from './catalog';
 
 export interface ProceduralTexturePack {
@@ -33,6 +35,8 @@ export interface ProceduralTexturePack {
   oilSlickMap: THREE.CanvasTexture;
   iceFrostMap: THREE.Texture;
   explosionBlastMap: THREE.Texture;
+  abilityMaps: ReturnType<typeof createAbilityTextures>;
+  weaponMaps: ReturnType<typeof createWeaponTextures>;
   smokePuffMap: THREE.CanvasTexture;
   cratePanelMap: THREE.Texture;
   cloudMap: THREE.CanvasTexture;
@@ -109,6 +113,7 @@ function mulberry32(seed: number): () => number {
  * into real alpha transparency (ideal for normal-blended volumetric smoke clouds).
  */
 function loadLumaAlphaCanvasTexture(
+  manager: THREE.LoadingManager,
   url: string,
   size: number,
   drawFallback: (ctx: CanvasRenderingContext2D, sz: number) => void,
@@ -146,6 +151,12 @@ function loadLumaAlphaCanvasTexture(
     ctx.putImageData(id, 0, 0);
     tex.needsUpdate = true;
   };
+  manager.itemStart(url);
+  img.addEventListener('load', () => manager.itemEnd(url), { once: true });
+  img.onerror = () => {
+    manager.itemError(url);
+    manager.itemEnd(url);
+  };
   img.src = url;
   return tex;
 }
@@ -155,6 +166,7 @@ function loadLumaAlphaCanvasTexture(
  * border inward so the glossy pitch-black oil pool interior stays solid opaque while the background disappears.
  */
 function loadBorderKeyedOilTexture(
+  manager: THREE.LoadingManager,
   url: string,
   size: number,
   drawFallback: (ctx: CanvasRenderingContext2D, sz: number) => void,
@@ -234,13 +246,19 @@ function loadBorderKeyedOilTexture(
     ctx.putImageData(id, 0, 0);
     tex.needsUpdate = true;
   };
+  manager.itemStart(url);
+  img.addEventListener('load', () => manager.itemEnd(url), { once: true });
+  img.onerror = () => {
+    manager.itemError(url);
+    manager.itemEnd(url);
+  };
   img.src = url;
   return tex;
 }
 
-export function createProceduralTextures(renderer: THREE.WebGLRenderer): ProceduralTexturePack {
+export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager = new THREE.LoadingManager()): ProceduralTexturePack {
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
-  const loader = new THREE.TextureLoader();
+  const loader = new THREE.TextureLoader(manager);
 
   // Photorealistic generated seamless PBR albedo tiles
   const asphaltMap = loader.load(ASPHALT_URL);
@@ -502,7 +520,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
 
   // 11. Realistic Iridescent Oil Slick Decal (border flood-filled alpha cutout!)
   const oilSlickMap = loadBorderKeyedOilTexture(
-    OIL_DECAL_URL,
+    manager, OIL_DECAL_URL,
     256,
     (ctx, sz) => {
       ctx.clearRect(0, 0, sz, sz);
@@ -536,7 +554,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
 
   // 14. Volumetric Billowing Smoke Puff Sprite (luminance-alpha cutout for NormalBlending!)
   const smokePuffMap = loadLumaAlphaCanvasTexture(
-    SMOKE_URL,
+    manager, SMOKE_URL,
     256,
     (ctx, sz) => {
       ctx.clearRect(0, 0, sz, sz);
@@ -599,7 +617,11 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const desertSandMap = createDesertSandTexture(maxAniso);
   const airDeckMap = createAirDeckTexture(maxAniso);
 
+  const weaponMaps = createWeaponTextures();
+  const abilityMaps = createAbilityTextures();
   const all = [
+    ...Object.values(weaponMaps),
+    ...Object.values(abilityMaps),
     asphaltMap,
     asphaltNormal,
     asphaltRough,
@@ -647,6 +669,8 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   ];
 
   return {
+    abilityMaps,
+    weaponMaps,
     asphaltMap,
     asphaltNormal,
     asphaltRough,
@@ -996,25 +1020,24 @@ function createBannerAtlasTexture(maxAniso: number): THREE.CanvasTexture {
 }
 
 /** Redraws the 8 driver banner slots on `bannerAtlasMap` once Garage 3D kart thumbnails finish rendering. */
-export function upgradeBannerAtlasWithThumbnails(
+export async function upgradeBannerAtlasWithThumbnails(
   tex: THREE.CanvasTexture,
   thumbnails: Record<string, string>,
-): void {
+): Promise<void> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') return;
   const canvas = tex.image as HTMLCanvasElement | undefined;
   const ctx = canvas?.getContext?.('2d');
   if (!canvas || !ctx) return;
 
-  CHARACTERS.slice(0, 8).forEach((ch, idx) => {
+  await Promise.all(CHARACTERS.slice(0, 8).map(async (ch, idx) => {
     const url = thumbnails[ch.id];
     if (!url) return;
     const img = new Image();
-    img.onload = () => {
-      drawDriverBannerSlot(ctx, ch, idx + 2, img);
-      tex.needsUpdate = true;
-    };
     img.src = url;
-  });
+    await img.decode();
+    drawDriverBannerSlot(ctx, ch, idx + 2, img);
+    tex.needsUpdate = true;
+  }));
 }
 
 function hash2d(ix: number, iy: number): number {

@@ -50,6 +50,11 @@ const BIOME_ENV_SPECS: Record<MapId, BiomeEnvSpec> = {
     sunPos: [10, 14, -12],
     accentHex: 0x38bdf8,
   },
+  horizon: {
+    skyHex: 0x10193f, horizonHex: 0xf69974, groundHex: 0x232345,
+    sunHex: 0xbcd8ff, sunIntensity: 5.2, sunPos: [9, 12, -16],
+    accentHex: 0xffad46, accentAltHex: 0x75bfff,
+  },
   air: {
     skyHex: 0x2563eb,
     horizonHex: 0xe0f2fe,

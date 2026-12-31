@@ -9,11 +9,11 @@ import { updateKartWheels } from './kartMotion';
 import { createRacerEntity } from './physics';
 import { loadRacingModels, riderModels } from './racingAssets';
 
-test('local GLBs support independent tandem poses, steering, wheel travel and gestures', async t => {
+test('local GLBs and anatomical human tandem riders support independent poses, steering, wheel travel and gestures', async t => {
   const fetchAsset = t.mock.method(globalThis, 'fetch', async (url: string) =>
     new Response(await readFile('public' + url)));
   await Promise.all([loadRacingModels(), loadRacingModels()]);
-  assert.equal(fetchAsset.mock.callCount(), 7);
+  assert.equal(fetchAsset.mock.callCount(), new Set(Object.values(riderModels)).size);
   const custom = { ...DEFAULT_CUSTOMIZATION, wheelStyle: 'rally' as const };
   const idle = buildKartRig(custom, null);
   for (const [slotIndex, ch] of CHARACTERS.entries()) {
@@ -21,12 +21,18 @@ test('local GLBs support independent tandem poses, steering, wheel travel and ge
     const r = createRacerEntity({ id: ch.id, name: ch.name, isPlayer: true, isAI: false, customization, slotIndex });
     const rig = buildKartRig(customization, null);
     assert.ok(rig.bodyGroup.getObjectByName('chassis'));
-    assert.ok(rig.headPivot.getObjectByName(riderModels[ch.id]));
-    assert.ok(rig.gunnerHeadPivot.getObjectByName('hood'));
-    assert.ok(rig.gunnerLegs.getObjectByName('boots'));
+    if (rig.driverAvatar) assert.ok(rig.driverAvatar.group.getObjectByName('Body'));
+    else assert.ok(rig.headPivot.getObjectByName('humanHead'));
+    if (rig.rearAvatar) assert.ok(rig.rearAvatar.group.getObjectByName('Body'));
+    else {
+      assert.ok(rig.gunnerHeadPivot.getObjectByName('humanHead'));
+      assert.ok(rig.gunnerHeadPivot.getObjectByName('hood'));
+      assert.ok(rig.gunnerLegs.getObjectByName('boots'));
+    }
     const shell = rig.root.getObjectByName('shell') as Mesh;
-    assert.equal(shell.geometry, (idle.root.getObjectByName('shell') as Mesh).geometry);
-    assert.notEqual(shell.material, (idle.root.getObjectByName('shell') as Mesh).material);
+    const idleShell = idle.root.getObjectByName('shell') as Mesh;
+    assert.deepEqual(shell.geometry.getAttribute('position').array, idleShell.geometry.getAttribute('position').array);
+    assert.notEqual(shell.material, idleShell.material);
     r.steer = 0.8;
     r.distanceTraveled = 7;
     updateKartWheels(rig, r);

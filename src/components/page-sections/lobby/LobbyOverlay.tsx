@@ -1,11 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Check, Copy, Flag, LogIn, Plus, Shuffle, Wifi, WifiOff, Wrench } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Clock,
+  Copy,
+  Flag,
+  LogIn,
+  LogOut,
+  Plus,
+  Shuffle,
+  Wifi,
+  WifiOff,
+  Wrench,
+} from 'lucide-react';
 import { getCharacter } from '../../../game/catalog';
-import { MAP_LIST, MAPS, type MapId } from '../../../game/maps';
+import { availableMaps, MAPS, trackBadge, type MapId } from '../../../game/maps';
 import type { RoomSnapshot } from '../../../game/protocol';
 
 interface LobbyOverlayProps {
   course: MapId | undefined;
+  mapThumbnails?: Record<string, string>;
   onCourseChange: (map?: MapId) => void;
   connected: boolean;
   driverName: string;
@@ -21,9 +36,10 @@ interface LobbyOverlayProps {
   onOpenGarage: () => void;
 }
 
-/** Multiplayer lobby pairing a prominent visual track selector with room entry controls. */
+/** Multiplayer lobby pairing full-bleed track cards with alpha-glass room entry controls. */
 export function LobbyOverlay({
   course,
+  mapThumbnails = {},
   onCourseChange,
   connected,
   driverName,
@@ -108,20 +124,22 @@ export function LobbyOverlay({
 
           {canPickCourse ? (
             <div className="lobby-course-grid">
-              {MAP_LIST.map((map) => {
+              {availableMaps().map((map, idx) => {
                 const selected = course === map.id;
                 return (
                   <button
                     key={map.id}
                     type="button"
                     className={`lobby-course-card ${selected ? 'is-selected' : ''}`}
+                    style={{ '--stagger': idx } as CSSProperties}
                     aria-pressed={selected}
                     onClick={() => onCourseChange(map.id)}
                   >
+                    <img src={mapThumbnails[map.id] ?? map.bannerUrl} alt="" className="card-bg-media" width={480} height={270} draggable={false} />
+                    <span className="card-bg-scrim" aria-hidden="true" />
                     <div className="lobby-course-art">
-                      <img src={map.bannerUrl} alt="" width={400} height={140} draggable={false} />
                       <span className="lobby-course-badge" style={{ borderColor: map.accentHex }}>
-                        {map.badgeText}
+                        {trackBadge(map)}
                       </span>
                       {selected && (
                         <span className="lobby-course-check" aria-hidden="true">
@@ -135,7 +153,6 @@ export function LobbyOverlay({
                         <span>{map.lengthLabel}</span>
                       </div>
                       <h3>{map.name}</h3>
-                      <p>{map.hazardSummary}</p>
                     </div>
                   </button>
                 );
@@ -145,15 +162,16 @@ export function LobbyOverlay({
             <div className="lobby-course-hero">
               {activeMap ? (
                 <>
+                  <img src={mapThumbnails[activeMap.id] ?? activeMap.bannerUrl} alt="" className="card-bg-media" width={640} height={360} draggable={false} />
+                  <span className="card-bg-scrim" aria-hidden="true" />
                   <div className="lobby-course-hero-art">
-                    <img src={activeMap.bannerUrl} alt="" width={640} height={240} draggable={false} />
                     <span className="lobby-course-badge" style={{ borderColor: activeMap.accentHex }}>
                       Selected by Host
                     </span>
                   </div>
                   <div className="lobby-course-hero-body">
                     <span className="eyebrow">
-                      {activeMap.badgeText} · {activeMap.difficulty} · {activeMap.lengthLabel}
+                      {trackBadge(activeMap)} · {activeMap.difficulty} · {activeMap.lengthLabel}
                     </span>
                     <h3>{activeMap.name}</h3>
                     <p>{activeMap.subtitle} — {activeMap.hazardSummary}</p>
@@ -163,7 +181,7 @@ export function LobbyOverlay({
                 <div className="lobby-course-hero-body">
                   <span className="eyebrow">Host Setting</span>
                   <h3>Random Course</h3>
-                  <p>One of the four 4.4 KM courses will be picked automatically at race launch.</p>
+                  <p>A standard course will be picked at race launch.</p>
                 </div>
               )}
             </div>
@@ -279,6 +297,7 @@ export function LobbyOverlay({
               <p className="lobby-course">{snapshot.players.length}/4 racers connected</p>
               <div className="action-row">
                 <button type="button" className="action" onClick={onLeaveRoom}>
+                  <LogOut size={16} />
                   Leave
                 </button>
                 {host ? (
@@ -292,7 +311,8 @@ export function LobbyOverlay({
                     Start Race
                   </button>
                 ) : (
-                  <span className="eyebrow" role="status">
+                  <span className="eyebrow inline-flex items-center gap-1.5" role="status">
+                    <Clock size={14} aria-hidden="true" />
                     Waiting for host to start…
                   </span>
                 )}

@@ -86,16 +86,16 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
-function evalControlCurve(tNorm: number): Vec3 {
-  const segCount = CONTROL_POINTS.length - 1;
+function evalControlCurve(tNorm: number, points: Vec3[]): Vec3 {
+  const segCount = points.length - 1;
   const scaled = Math.max(0, Math.min(1, tNorm)) * segCount;
   const idx = Math.min(segCount - 1, Math.floor(scaled));
   const localT = scaled - idx;
 
-  const p0 = CONTROL_POINTS[Math.max(0, idx - 1)];
-  const p1 = CONTROL_POINTS[idx];
-  const p2 = CONTROL_POINTS[Math.min(segCount, idx + 1)];
-  const p3 = CONTROL_POINTS[Math.min(segCount, idx + 2)];
+  const p0 = points[Math.max(0, idx - 1)];
+  const p1 = points[idx];
+  const p2 = points[Math.min(segCount, idx + 1)];
+  const p3 = points[Math.min(segCount, idx + 2)];
 
   return {
     x: catmullRom(p0.x, p1.x, p2.x, p3.x, localT),
@@ -118,86 +118,115 @@ function cross(a: Vec3, b: Vec3): Vec3 {
 }
 
 const SAMPLE_COUNT = 960;
-const RAW_POINTS: Vec3[] = [];
-for (let i = 0; i <= SAMPLE_COUNT; i++) {
-  RAW_POINTS.push(evalControlCurve(i / SAMPLE_COUNT));
-}
-
-const SAMPLES: TrackSample[] = [];
-let accumS = 0;
-
-for (let i = 0; i <= SAMPLE_COUNT; i++) {
-  const p = RAW_POINTS[i];
-  if (i > 0) {
-    const prev = RAW_POINTS[i - 1];
-    accumS += Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
+function buildCourse(points: Vec3[], aerial: boolean) {
+  const RAW_POINTS: Vec3[] = [];
+  for (let i = 0; i <= SAMPLE_COUNT; i++) {
+    RAW_POINTS.push(evalControlCurve(i / SAMPLE_COUNT, points));
   }
-  const pPrev = RAW_POINTS[Math.max(0, i - 1)];
-  const pNext = RAW_POINTS[Math.min(SAMPLE_COUNT, i + 1)];
-  const rawT = { x: pNext.x - pPrev.x, y: pNext.y - pPrev.y, z: pNext.z - pPrev.z };
-  const tangent = normalize(rawT);
-  const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
-  const baseRight = normalize(cross(tangent, worldUp));
 
-  const pBack = RAW_POINTS[Math.max(0, i - 5)];
-  const pFwd = RAW_POINTS[Math.min(SAMPLE_COUNT, i + 5)];
-  const t1 = normalize({ x: p.x - pBack.x, y: 0, z: p.z - pBack.z });
-  const t2 = normalize({ x: pFwd.x - p.x, y: 0, z: pFwd.z - p.z });
-  const crossY = t1.z * t2.x - t1.x * t2.z;
-  const segDist = Math.max(1, Math.hypot(pFwd.x - pBack.x, pFwd.z - pBack.z));
-  const curvature = crossY / segDist;
+  const SAMPLES: TrackSample[] = [];
+  let accumS = 0;
 
-  const bank = Math.max(-0.1, Math.min(0.1, curvature * 12.0));
-  const cosB = Math.cos(bank);
-  const sinB = Math.sin(bank);
-  const baseUp = normalize(cross(baseRight, tangent));
-  const right: Vec3 = normalize({
-    x: baseRight.x * cosB + baseUp.x * sinB,
-    y: baseRight.y * cosB + baseUp.y * sinB,
-    z: baseRight.z * cosB + baseUp.z * sinB,
-  });
-  const up = normalize(cross(right, tangent));
+  for (let i = 0; i <= SAMPLE_COUNT; i++) {
+    const p = RAW_POINTS[i];
+    if (i > 0) {
+      const prev = RAW_POINTS[i - 1];
+      accumS += Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
+    }
+    const pPrev = RAW_POINTS[Math.max(0, i - 1)];
+    const pNext = RAW_POINTS[Math.min(SAMPLE_COUNT, i + 1)];
+    const rawT = { x: pNext.x - pPrev.x, y: pNext.y - pPrev.y, z: pNext.z - pPrev.z };
+    const tangent = normalize(rawT);
+    const worldUp: Vec3 = { x: 0, y: 1, z: 0 };
+    const baseRight = normalize(cross(tangent, worldUp));
 
-  const slope = tangent.y;
-  const isBridge =
-    (accumS >= 850 && accumS <= 1085) || // High Steel Arch Gorge Bridge
-    (accumS >= 2780 && accumS <= 3010) || // Mid-Valley Timber Viaduct
-    (accumS >= 3490 && accumS <= 3705); // Canyon Twin-Span Overpass Bridge
-  const isTunnel = accumS >= 1660 && accumS <= 1895;
-  const isLakeView = accumS >= 2040 && accumS <= 2530;
+    const pBack = RAW_POINTS[Math.max(0, i - 5)];
+    const pFwd = RAW_POINTS[Math.min(SAMPLE_COUNT, i + 5)];
+    const t1 = normalize({ x: p.x - pBack.x, y: 0, z: p.z - pBack.z });
+    const t2 = normalize({ x: pFwd.x - p.x, y: 0, z: pFwd.z - p.z });
+    const crossY = t1.z * t2.x - t1.x * t2.z;
+    const segDist = Math.max(1, Math.hypot(pFwd.x - pBack.x, pFwd.z - pBack.z));
+    const curvature = crossY / segDist;
 
-  SAMPLES.push({
-    s: accumS,
-    pos: p,
-    tangent,
-    right,
-    up,
-    bank,
-    curvature,
-    slope,
-    halfWidth: ROAD_HALF_WIDTH,
-    isBridge,
-    isTunnel,
-    isLakeView,
-  });
+    const bank = Math.max(-0.1, Math.min(0.1, curvature * 12.0));
+    const cosB = Math.cos(bank);
+    const sinB = Math.sin(bank);
+    const baseUp = normalize(cross(baseRight, tangent));
+    const right: Vec3 = normalize({
+      x: baseRight.x * cosB + baseUp.x * sinB,
+      y: baseRight.y * cosB + baseUp.y * sinB,
+      z: baseRight.z * cosB + baseUp.z * sinB,
+    });
+    const up = normalize(cross(right, tangent));
+
+    const slope = tangent.y;
+    const isBridge =
+      (accumS >= 850 && accumS <= 1085) || // High Steel Arch Gorge Bridge
+      (accumS >= 2780 && accumS <= 3010) || // Mid-Valley Timber Viaduct
+      (accumS >= 3490 && accumS <= 3705); // Canyon Twin-Span Overpass Bridge
+    const isTunnel = accumS >= 1660 && accumS <= 1895;
+    const isLakeView = accumS >= 2040 && accumS <= 2530;
+
+    SAMPLES.push({
+      s: accumS,
+      pos: p,
+      tangent,
+      right,
+      up,
+      bank,
+      curvature,
+      slope,
+      halfWidth: ROAD_HALF_WIDTH,
+      isBridge: aerial || isBridge,
+      isTunnel: !aerial && isTunnel,
+      isLakeView: !aerial && isLakeView,
+    });
+  }
+
+  return { samples: SAMPLES, length: accumS, finish: accumS - 135 };
 }
 
-export const TRACK_SAMPLES: readonly TrackSample[] = SAMPLES;
-export const TRACK_TOTAL_LENGTH = SAMPLES[SAMPLES.length - 1].s;
+const ridge = buildCourse(CONTROL_POINTS, false);
+const horizon = buildCourse([
+  [0, 180, 0], [0, 186, -160], [-85, 213, -390], [-170, 259, -610],
+  [-125, 291, -830], [80, 312, -1090], [206, 317, -1310],
+  [180, 297, -1530], [15, 261, -1760], [-185, 236, -2000],
+  [-240, 230, -2200], [-134, 252, -2410], [130, 277, -2690],
+  [232, 271, -2910], [177, 238, -3150], [-42, 206, -3410],
+  [-142, 178, -3610], [-95, 155, -3810], [0, 143, -4030],
+  [0, 135, -4260], [0, 135, -4450],
+].map(([x, y, z]) => ({ x, y, z })), true);
+
 export const START_S = 24;
-export const FINISH_S = TRACK_TOTAL_LENGTH - 135;
+export const HORIZON_DISTANCE = horizon.finish - START_S;
+export let TRACK_SAMPLES: readonly TrackSample[] = ridge.samples;
+export let TRACK_TOTAL_LENGTH = ridge.length;
+export let FINISH_S = ridge.finish;
+export let PROJECTILE_LIMIT = 4380;
+
+/** Switch the single client simulation and its renderers together before building the world. */
+export function activateCourse(map: import('./maps').MapId): void {
+  const aerial = map === 'horizon';
+  const course = aerial ? horizon : ridge;
+  TRACK_SAMPLES = course.samples;
+  TRACK_TOTAL_LENGTH = course.length;
+  FINISH_S = course.finish;
+  PROJECTILE_LIMIT = aerial ? course.finish + 20 : 4380;
+  WEAPON_CRATES = aerial ? horizonCrates : ridgeCrates;
+  BOOST_PADS = aerial ? horizonPads : ridgePads;
+}
 
 export function sampleTrack(s: number): TrackSample {
   const clamped = Math.max(0, Math.min(TRACK_TOTAL_LENGTH, s));
   let lo = 0;
-  let hi = SAMPLES.length - 1;
+  let hi = TRACK_SAMPLES.length - 1;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (SAMPLES[mid].s <= clamped) lo = mid;
+    if (TRACK_SAMPLES[mid].s <= clamped) lo = mid;
     else hi = mid;
   }
-  const a = SAMPLES[lo];
-  const b = SAMPLES[hi];
+  const a = TRACK_SAMPLES[lo];
+  const b = TRACK_SAMPLES[hi];
   const span = b.s - a.s || 1;
   const t = (clamped - a.s) / span;
 
@@ -247,8 +276,8 @@ export function roadToWorld(s: number, lat: number, yOffset = 0): Vec3 {
 export function getTrackDistanceToCenterline(x: number, z: number): { dist: number; sample: TrackSample } {
   let bestIdx = 0;
   let bestDistSq = Infinity;
-  for (let i = 0; i < SAMPLES.length; i += 4) {
-    const sp = SAMPLES[i];
+  for (let i = 0; i < TRACK_SAMPLES.length; i += 4) {
+    const sp = TRACK_SAMPLES[i];
     const dx = x - sp.pos.x;
     const dz = z - sp.pos.z;
     const dSq = dx * dx + dz * dz;
@@ -258,9 +287,9 @@ export function getTrackDistanceToCenterline(x: number, z: number): { dist: numb
     }
   }
   const lo = Math.max(0, bestIdx - 5);
-  const hi = Math.min(SAMPLES.length - 1, bestIdx + 5);
+  const hi = Math.min(TRACK_SAMPLES.length - 1, bestIdx + 5);
   for (let i = lo; i <= hi; i++) {
-    const sp = SAMPLES[i];
+    const sp = TRACK_SAMPLES[i];
     const dx = x - sp.pos.x;
     const dz = z - sp.pos.z;
     const dSq = dx * dx + dz * dz;
@@ -269,7 +298,7 @@ export function getTrackDistanceToCenterline(x: number, z: number): { dist: numb
       bestIdx = i;
     }
   }
-  return { dist: Math.sqrt(bestDistSq), sample: SAMPLES[bestIdx] };
+  return { dist: Math.sqrt(bestDistSq), sample: TRACK_SAMPLES[bestIdx] };
 }
 
 export function getTerrainHeightAt(x: number, z: number): number {
@@ -318,7 +347,7 @@ export function getTerrainHeightAt(x: number, z: number): number {
 
   // Nearest-point distance becomes radial beyond the final sample. Fade into
   // a broad valley floor here so the left/right cliff profiles never form an end wall.
-  const end = SAMPLES[SAMPLES.length - 1].pos;
+  const end = TRACK_SAMPLES[TRACK_SAMPLES.length - 1].pos;
   const approach = Math.max(0, Math.min(1, (end.z + 610 - z) / 530));
   const valley = approach * approach * (3 - 2 * approach);
   const lateral = Math.abs(x - sample.pos.x);
@@ -333,7 +362,7 @@ const CRATE_ROWS = [
 ];
 const CRATE_LANES = [-4.2, 0, 4.2];
 
-export const WEAPON_CRATES: readonly WeaponCrateDef[] = CRATE_ROWS.flatMap((s, rowIdx) =>
+const ridgeCrates: readonly WeaponCrateDef[] = CRATE_ROWS.flatMap((s, rowIdx) =>
   CRATE_LANES.map((lat, laneIdx) => ({
     index: rowIdx * CRATE_LANES.length + laneIdx,
     s,
@@ -341,7 +370,7 @@ export const WEAPON_CRATES: readonly WeaponCrateDef[] = CRATE_ROWS.flatMap((s, r
   })),
 );
 
-export const BOOST_PADS: readonly BoostPadDef[] = [
+const ridgePads: readonly BoostPadDef[] = [
   { index: 0, s: 120, lat: -2.4, width: 3.2, length: 10 },
   { index: 1, s: 335, lat: 2.8, width: 3.2, length: 10 },
   { index: 2, s: 585, lat: -2.2, width: 3.2, length: 10 },
@@ -357,3 +386,11 @@ export const BOOST_PADS: readonly BoostPadDef[] = [
   { index: 12, s: 4100, lat: -2.2, width: 3.2, length: 10 },
   { index: 13, s: 4320, lat: 0, width: 4.4, length: 13 }, // Final village sprint
 ];
+
+// Preserve pickup indices and multiplayer cooldown keys across both layouts.
+const horizonCrates = [...ridgeCrates, ...CRATE_LANES.map((lat, lane) => ({
+  index: ridgeCrates.length + lane, s: 4550, lat,
+}))];
+const horizonPads = [...ridgePads, { index: ridgePads.length, s: 4690, lat: 0, width: 4, length: 12 }];
+export let WEAPON_CRATES: readonly WeaponCrateDef[] = ridgeCrates;
+export let BOOST_PADS: readonly BoostPadDef[] = ridgePads;

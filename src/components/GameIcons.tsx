@@ -8,19 +8,26 @@ export function TitleEmblem() {
       role="img"
       aria-label="Apex Ridge"
     >
+      <defs>
+        <linearGradient id="emblem-hot" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#ffe066" />
+          <stop offset="52%" stopColor="#ff9f1c" />
+          <stop offset="100%" stopColor="#f95314" />
+        </linearGradient>
+      </defs>
       {/* Mountain Crest Silhouette */}
       <polygon
         points="22,94 68,26 98,64 128,16 172,94"
-        fill="#0e151d"
-        stroke="#f59e0b"
+        fill="#0d0b09"
+        stroke="url(#emblem-hot)"
         strokeWidth="3.5"
         strokeLinejoin="miter"
       />
-      <polygon points="128,16 112,44 126,38 140,48" fill="#f8fafc" />
-      <polygon points="68,26 56,44 68,40 78,48" fill="#cbd5e1" />
+      <polygon points="128,16 112,44 126,38 140,48" fill="#fff7dc" />
+      <polygon points="68,26 56,44 68,40 78,48" fill="#ffe066" opacity="0.85" />
       {/* Racing Slash */}
-      <polygon points="48,96 154,96 168,78 62,78" fill="#dc2626" />
-      <polygon points="74,96 176,96 184,86 82,86" fill="#f59e0b" />
+      <polygon points="48,96 154,96 168,78 62,78" fill="#f95314" />
+      <polygon points="74,96 176,96 184,86 82,86" fill="#ffd23f" />
 
       {/* APEX Wordmark */}
       <text
@@ -32,7 +39,7 @@ export function TitleEmblem() {
         fontSize="62"
         letterSpacing="4"
         fill="#f8fafc"
-        stroke="#090d13"
+        stroke="#090a0d"
         strokeWidth="5"
         paintOrder="stroke fill"
       >
@@ -47,8 +54,8 @@ export function TitleEmblem() {
         fontStyle="italic"
         fontSize="40"
         letterSpacing="11"
-        fill="#f59e0b"
-        stroke="#090d13"
+        fill="url(#emblem-hot)"
+        stroke="#090a0d"
         strokeWidth="4"
         paintOrder="stroke fill"
       >
@@ -61,7 +68,26 @@ export function TitleEmblem() {
 /**
  * Rich, metallic-shaded game icons mirroring each weapon's real 3D model silhouette.
  */
-export function WeaponIcon({ id, className = 'w-8 h-8' }: { id: WeaponId; className?: string }) {
+export function WeaponIcon({
+  id,
+  className = 'w-8 h-8',
+  thumbUrl,
+}: {
+  id: WeaponId;
+  className?: string;
+  thumbUrl?: string;
+}) {
+  if (thumbUrl) {
+    return (
+      <img
+        src={thumbUrl}
+        alt=""
+        className={`${className} object-contain drop-shadow-[0_3px_8px_rgba(0,0,0,0.75)]`}
+        draggable={false}
+        aria-hidden="true"
+      />
+    );
+  }
   switch (id) {
     case 'rocket':
       return (
@@ -138,26 +164,24 @@ export function WeaponIcon({ id, className = 'w-8 h-8' }: { id: WeaponId; classN
       return (
         <svg viewBox="0 0 32 32" className={className} fill="none" aria-hidden="true">
           <defs>
-            <radialGradient id="sh-core" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#ffffff" />
+            <linearGradient id="sh-cell" x1="10" y1="6" x2="22" y2="26" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#e0f2fe" />
               <stop offset="45%" stopColor="#38bdf8" />
-              <stop offset="100%" stopColor="#0284c7" stopOpacity="0.15" />
-            </radialGradient>
+              <stop offset="100%" stopColor="#0369a1" />
+            </linearGradient>
           </defs>
-          <circle cx="16" cy="16" r="12" fill="url(#sh-core)" />
-          {/* Gyro steel containment rings */}
-          <ellipse cx="16" cy="16" rx="12" ry="5" transform="rotate(-32 16 16)" stroke="#cbd5e1" strokeWidth="1.8" />
-          <ellipse cx="16" cy="16" rx="12" ry="5" transform="rotate(32 16 16)" stroke="#94a3b8" strokeWidth="1.8" />
-          {/* Jagged crackling lightning bolt core */}
-          <path
-            d="M18 4L10 16.5H15.5L13.5 28L22.5 14.5H16.8L18 4Z"
-            fill="#e0f2fe"
-            stroke="#0284c7"
-            strokeWidth="1.4"
-            strokeLinejoin="round"
-          />
-          {/* Small radial arcs */}
-          <path d="M5 10L7.5 12L6 14M26.5 19L24.5 20.5L26.5 22.5" stroke="#7dd3fc" strokeWidth="1.4" strokeLinecap="round" />
+          {/* Steel contact pins */}
+          <rect x="11" y="3.2" width="2.4" height="4" rx="0.8" fill="#e2e8f0" stroke="#090d13" strokeWidth="0.9" />
+          <rect x="18.6" y="3.2" width="2.4" height="4" rx="0.8" fill="#e2e8f0" stroke="#090d13" strokeWidth="0.9" />
+          {/* Glowing cyan capacitor core */}
+          <rect x="9.5" y="7" width="13" height="18" rx="2" fill="url(#sh-cell)" stroke="#090d13" strokeWidth="1.2" />
+          {/* Vertical brushed-steel cage rails */}
+          <line x1="12.5" y1="8.5" x2="12.5" y2="23.5" stroke="#cbd5e1" strokeWidth="1.4" />
+          <line x1="16" y1="8.5" x2="16" y2="23.5" stroke="#e2e8f0" strokeWidth="1.6" />
+          <line x1="19.5" y1="8.5" x2="19.5" y2="23.5" stroke="#cbd5e1" strokeWidth="1.4" />
+          {/* Insulated dark-steel top & bottom caps */}
+          <rect x="7.5" y="6.2" width="17" height="3.8" rx="1.2" fill="#1e293b" stroke="#090d13" strokeWidth="1.2" />
+          <rect x="7.5" y="22" width="17" height="3.8" rx="1.2" fill="#1e293b" stroke="#090d13" strokeWidth="1.2" />
         </svg>
       );
 
@@ -286,7 +310,26 @@ export function WeaponIcon({ id, className = 'w-8 h-8' }: { id: WeaponId; classN
   }
 }
 
-export function AbilityIcon({ id, className = 'w-7 h-7' }: { id: AbilityId; className?: string }) {
+export function AbilityIcon({
+  id,
+  className = 'w-7 h-7',
+  thumbUrl,
+}: {
+  id: AbilityId;
+  className?: string;
+  thumbUrl?: string;
+}) {
+  if (thumbUrl) {
+    return (
+      <img
+        src={thumbUrl}
+        alt=""
+        className={`${className} object-contain drop-shadow-[0_3px_8px_rgba(0,0,0,0.75)]`}
+        draggable={false}
+        aria-hidden="true"
+      />
+    );
+  }
   switch (id) {
     case 'gatling':
       return (

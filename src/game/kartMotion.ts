@@ -1,3 +1,4 @@
+import { updateJets } from './jetPlume';
 import * as THREE from 'three';
 import type { KartRig } from './kartModel';
 import type { RacerEntity } from './physics';
@@ -26,6 +27,8 @@ export function updateKartWheels(rig: KartRig, racer: RacerEntity, airborneHover
   origin.set(base.x, base.y, base.z);
   up.set(sp.up.x, sp.up.y, sp.up.z);
   const yaw = rig.wheelGroup.rotation.y;
+  updateJets(rig.hoverThrusters, airborneHover && !racer.crash && racer.flipTimer <= 0, time,
+    racer.speed / 70 + (racer.boostTimer > 0 ? .25 : 0));
   KART_WHEELS.forEach((wheel, i) => {
     const spinner = rig.wheelSpinners[i];
     spinner.rotation.order = 'ZYX';
@@ -33,14 +36,6 @@ export function updateKartWheels(rig: KartRig, racer: RacerEntity, airborneHover
       ? time * 24 + i * 0.8
       : wheelRotation(racer.distanceTraveled, rig.wheelRadii[i]);
     spinner.rotation.z = airborneHover ? -rig.wheelSides[i] * Math.PI * 0.44 : 0;
-
-    if (rig.hoverThrusters[i]) {
-      rig.hoverThrusters[i].visible = airborneHover && !racer.crash;
-      if (airborneHover) {
-        const pulse = 0.86 + 0.24 * Math.sin(time * 36 + i * 1.9);
-        rig.hoverThrusters[i].scale.set(1, pulse, 1);
-      }
-    }
 
     if (airborneHover) {
       rig.wheelPivots[i].position.y = rig.wheelRadii[i] * 0.82;

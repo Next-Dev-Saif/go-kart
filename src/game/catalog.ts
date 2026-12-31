@@ -363,10 +363,10 @@ export function saveCustomization(custom: KartCustomization): void {
 
 const BEST_TIME_KEY = 'apex_ridge_best_time_v1';
 
-export function loadBestTime(): number | null {
+export function loadBestTime(horizon = false): number | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(BEST_TIME_KEY);
+    const raw = localStorage.getItem(horizon ? 'horizon_best_v1' : BEST_TIME_KEY);
     if (!raw) return null;
     const val = Number(raw);
     return Number.isFinite(val) && val > 5 ? val : null;
@@ -375,12 +375,12 @@ export function loadBestTime(): number | null {
   }
 }
 
-export function saveBestTime(timeSec: number): boolean {
+export function saveBestTime(timeSec: number, horizon = false): boolean {
   try {
-    const prev = loadBestTime();
+    const prev = loadBestTime(horizon);
     if (prev === null || timeSec < prev) {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(BEST_TIME_KEY, timeSec.toFixed(3));
+        localStorage.setItem(horizon ? 'horizon_best_v1' : BEST_TIME_KEY, timeSec.toFixed(3));
       }
       return true;
     }

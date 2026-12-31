@@ -53,6 +53,7 @@ export function addWorldDetail(
     volcano: 0x4b413b,
     ice: 0xd4e1e5,
     air: 0xdbeafe,
+    horizon: 0x273357,
     desert: 0xd4a36a,
   };
   const vergeMat = own(applyInFocusMaterial(new THREE.MeshStandardMaterial({

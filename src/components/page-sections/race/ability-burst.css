@@ -1,0 +1,134 @@
+.ability-burst {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--signature);
+  text-transform: uppercase;
+  --cue-top: max(4vh, env(safe-area-inset-top));
+  --cue-width: min(42vw, 470px);
+}
+.ability-perimeter {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, currentColor, transparent 14% 86%, currentColor);
+  opacity: .45;
+  mask-image: linear-gradient(transparent, black 25% 75%, transparent);
+}
+.ability-edge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: min(18vw, 250px);
+  height: 100%;
+  filter: drop-shadow(0 0 6px currentColor);
+}
+.ability-edge--right { left: auto; right: 0; transform: scaleX(-1); }
+.ability-ribbon {
+  position: absolute;
+  top: var(--cue-top);
+  left: 50%;
+  translate: -50% 0;
+  z-index: 1;
+  width: max-content;
+  max-width: var(--cue-width);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 32px 10px 18px;
+  background: linear-gradient(108deg, rgba(0, 0, 0, 0.86) 70%, rgba(12, 16, 24, 0.82));
+  clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%);
+  border-bottom: 3px solid currentColor;
+}
+.ability-ribbon::after {
+  content: "";
+  position: absolute;
+  right: 9px;
+  top: 0;
+  height: 100%;
+  width: 5px;
+  background: currentColor;
+  box-shadow: -9px 0 currentColor;
+  transform: skewX(-14deg);
+}
+.ability-badge {
+  width: clamp(38px, 4.2vw, 56px);
+  height: clamp(38px, 4.2vw, 56px);
+  padding: 5px;
+  background: rgba(0, 0, 0, 0.84);
+  border: 1px solid currentColor;
+  transform: skewX(-12deg);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.ability-glyph { width: 100%; height: 100%; transform: skewX(12deg); }
+.ability-copy { display: grid; gap: 3px; }
+.ability-copy span {
+  font: 700 clamp(10px, .93vw, 13px)/1.15 var(--font-display);
+  letter-spacing: .13em;
+}
+.ability-copy b { color: #fff; }
+.ability-copy strong {
+  font: italic 700 clamp(16px, 2.08vw, 30px)/1.04 var(--font-display);
+  color: #f8fafc;
+  letter-spacing: -.025em;
+}
+@media (max-width: 840px) {
+  .ability-burst { --cue-top: max(100px, 12vh); --cue-width: 85vw; }
+  .ability-burst ~ .race-notifications { top: calc(max(100px, 12vh) + 68px); }
+}
+@media (max-width: 640px), (max-height: 500px) {
+  .ability-burst { --cue-top: calc(max(12px, env(safe-area-inset-top)) + 72px); --cue-width: 96vw; }
+  .ability-ribbon { padding-block: 5px; gap: 8px; }
+  .ability-burst ~ .race-notifications { top: calc(max(12px, env(safe-area-inset-top)) + 124px); }
+}
+@media (min-width: 841px) and (max-height: 640px) {
+  .ability-burst ~ .race-notifications { top: 112px; }
+}
+@media (max-width: 840px) {
+  .ability-burst ~ .hud-topline .combat-feed { margin-top: 72px; }
+  .ability-burst ~ .race-notifications .voice-callout { max-width: min(82vw, 340px); }
+}
+@media (max-height: 500px) and (min-width: 841px) {
+  .ability-burst { --cue-top: 16px; --cue-width: 40vw; }
+  .ability-burst ~ .race-notifications { top: 78px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ability-perimeter { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ability-ribbon { animation: ability-arrival var(--cue-length) var(--cue-offset) both; }
+  .ability-perimeter { animation: ability-light var(--cue-length) var(--cue-offset) both; }
+  .ability-stamps { animation: ability-rush var(--cue-length) var(--cue-offset) both; }
+  [data-ability="napalm"] .ability-stamps { animation-name: ability-rise; }
+  [data-ability="cloakSpike"] .ability-stamps { animation-timing-function: steps(6); }
+  [data-ability="cryoNova"] .ability-stamps { animation-name: ability-freeze; }
+}
+@keyframes ability-arrival {
+  0% { opacity: 0; transform: translateX(-22%) skewX(-15deg); }
+  10% { opacity: 1; transform: translateX(2%); }
+  18%, 82% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: translateX(15%); }
+}
+@keyframes ability-light {
+  0% { opacity: 0; }
+  9% { opacity: .85; }
+  32% { opacity: .52; }
+  80%, 100% { opacity: 0; }
+}
+@keyframes ability-rush {
+  0% { transform: translateX(-90%); }
+  14% { transform: translateX(0); }
+  82%, 100% { transform: translateX(-65%); }
+}
+@keyframes ability-rise {
+  from { transform: translateY(35%); }
+  to { transform: translateY(-55%); }
+}
+@keyframes ability-freeze {
+  0% { transform: scaleX(0); }
+  28%, 60% { transform: scaleX(1); }
+  100% { transform: scaleX(.4); }
+}

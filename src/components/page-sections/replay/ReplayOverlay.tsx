@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
+  Camera,
   ChevronRight,
+  Clapperboard,
   Crosshair,
   Eye,
   EyeOff,
   FastForward,
+  Gauge,
   Pause,
   Play,
   Rewind,
+  User,
   Volume2,
   VolumeX,
   X,
@@ -16,6 +20,7 @@ import { REPLAY_CAMERAS, type ReplayCameraMode } from '../../../game/replay';
 import type { HudSnapshot } from '../../../game/GameEngine';
 import { formatRaceTime } from '../../../utils/raceFormat';
 import { VoiceCalloutPill } from '../../core/VoiceCalloutPill';
+import { ViewfinderBrackets } from '../../core/HudVectors';
 
 interface ReplayOverlayProps {
   hud: HudSnapshot;
@@ -29,7 +34,7 @@ interface ReplayOverlayProps {
   onExit: () => void;
 }
 
-/** Minimalist frosted-glass replay director console with Hide-UI toggle, Missile Cam selector, and voice subtitles. */
+/** Immersive alpha-glass replay director console with Hide-UI toggle, Missile Cam selector, and voice subtitles. */
 export function ReplayOverlay({
   hud,
   onTogglePlay,
@@ -90,8 +95,10 @@ export function ReplayOverlay({
 
   return (
     <main className="menu-screen replay-screen">
+      <ViewfinderBrackets />
       <header className="menu-heading">
         <div className="replay-tag">
+          <Clapperboard size={18} style={{ color: 'var(--accent)' }} aria-hidden="true" />
           <div>
             <p className="eyebrow">REPLAY</p>
             <strong>
@@ -102,7 +109,8 @@ export function ReplayOverlay({
                   : active.label}
             </strong>
           </div>
-          <small>
+          <small className="inline-flex items-center gap-1">
+            <Gauge size={13} aria-hidden="true" />
             {hud.speedKmh} KM/H · #{hud.rank}
           </small>
         </div>
@@ -133,6 +141,7 @@ export function ReplayOverlay({
             disabled={hud.replayRacers.length < 2}
             onClick={() => onFocusChange((hud.replayFocusIndex + 1) % Math.max(1, hud.replayRacers.length))}
           >
+            <User size={15} />
             {focus?.name ?? 'Driver'}
             <ChevronRight size={16} />
           </button>
@@ -244,6 +253,7 @@ export function ReplayOverlay({
                 }
                 onClick={() => onCameraChange(camera.id)}
               >
+                <Camera size={12} className="inline mr-1" aria-hidden="true" />
                 {camera.key} · {camera.label}
               </button>
             ))}

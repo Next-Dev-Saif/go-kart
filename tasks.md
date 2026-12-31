@@ -1,8 +1,113 @@
 # Racing refinement plan
 
-Updated: 2026-12-27
+Updated: 2027-01-01
 
-## Active Task: Missile Velocity Alignment, Air-Map VFX Altitude Sync & Slope-Adaptive TPP Camera
+## Active Task: Interactive Mock-Race Proving Ground Tutorial (17 Live Drills)
+
+### 🟢 Completed
+- [x] Replaced modal UI tutorial with an in-engine **Interactive Mock-Race Proving Ground** in [tutorial.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/tutorial.ts) + [tutorial.test.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/tutorial.test.ts): 1 General Mechanics drill (`Drive & Drift Boost`), 8 individual Track Weapon mock drills (`rocket`, `turbo`, `sonic`, `shock`, `oil`, `ice`, `mine`, `repair`), and 8 individual Special Ability mock drills (`gatling`, `ramPlow`, `sawblade`, `cloakSpike`, `harpoon`, `napalm`, `mortar`, `cryoNova`).
+- [x] Implemented live mock-race simulation in [GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts): `startTutorialRace()`, `skipTutorialDrill()`, `exitTutorialRace()`, dynamic Training Drone target formations (`open`, `ahead_far`, `ahead_close`, `flank_near`, `chase_behind`), live kart/driver rig switching for all 8 abilities with original customization restoration, track loop safety, and post-action showcase dwell timer.
+- [x] Built lightweight [TutorialRaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/TutorialRaceHud.tsx), wired into [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), auto-launched first-visit players straight into the mock race in [App.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/App.tsx) (bypassed on `?autostart=1`), wired `Guide` replay in [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), removed old modal `TutorialOverlay.tsx` / `RaceCoachPill.tsx`, and added responsive styles in [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (68/68 pass, 0 failures).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Clear `apex_ridge_tutorial_v1` in `localStorage` (or launch in a fresh browser profile / click `Guide` on the Title screen) to drive through the live 17-stage mock race (Mechanics → 8 Weapons → 8 Special Abilities) and test `Next` / `Exit` / `Start Real Race`.
+
+### Previous Task: Immersive 3D Holographic Crystal Weapon Pickup Pods
+
+### 🟢 Completed
+- [x] Upgraded `buildSharedBoostPadsAndCrates` in [worldBuilder.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/worldBuilder.ts) from opaque crates into translucent beveled glass-armored containment pods housing a glowing dual-layer octahedral energy crystal, two orthogonal additive orbital gyro rings, 8 glowing vertex energy nodes, double concentric ground holo-rings (`padRing` + `innerPad`), and taller vertical light beacons across all biomes.
+- [x] Enhanced deterministic hover bobbing, pod rotation/tilt, counter-rotating inner crystal + gyro core, and pulsing ground holo-ring animation in [GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts) (with `reducedMotion` support and seek-safe `visualTime`).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Drive through pickup lanes across maps in the browser (and inspect in Replay) to verify the glowing crystal-core containment pods, rotating gyro rings, and ground holo-pads.
+
+### Previous Task: Creative Split-Screen Podium & Broadcast Race End Redesign
+
+### 🟢 Completed
+- [x] Redesigned [ResultsMenu](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceDialogs.tsx) and [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css) into an asymmetric widescreen split-layout podium broadcast sheet (`880px` desktop, responsive mobile stack): left 3D map + 3D kart victory showcase with oversized editorial `P01` rank, `ResultsCrestVector`, and `New Record` badge; right 2×2 telemetry bento (`Race Time`, `Top Speed`, `Course Best`, `Hits Landed`), staggered 3D-thumbnailed standings cards, and action footer.
+- [x] Added `ResultsCrestVector` in [HudVectors.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/HudVectors.tsx), `bare` / `className` props in [Modal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/Modal.tsx), and wired `kartThumbnails`, `mapThumbnails`, and `abilityThumbnails` from [App.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/App.tsx).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Finish a race to inspect the new split-screen podium broadcast Results sheet across desktop and mobile viewports.
+
+### Previous Task: Broadcast Ribbon Redesign for Top-Center HUD Info Messages
+
+### 🟢 Completed
+- [x] Redesigned top-center `.hud-ribbon` (`pickup`, `boost`, `warn`, `hit`, `info`), `.driver-reaction`, and `.voice-callout` in [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx) and [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css) to match `AbilityBurst`'s skewed parallelogram motorsport broadcast ribbon (`rgba(0,0,0,0.86)`, tone-coded bottom accent rule, trailing speed slashes, skewed icon/3D-weapon badge, and two-line italic broadcast typography).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Trigger pickups, boost pads, hazards, hits, and voice callouts in a race to verify the unified top-center motorsport broadcast ribbons alongside `AbilityBurst`.
+
+### Previous Task: Authentic 3D Map/Weapon/Ability Renders & Uncluttered Pit Garage Overhaul
+
+### 🟢 Completed
+- [x] Created [studioThumbnails.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/studioThumbnails.ts) to render real 3D WebGL photographs of all 7 Three.js maps (`pinecrest`, `cyberpunk`, `volcano`, `ice`, `air`, `desert`, `horizon`), transparent 3D studio renders of all 8 real weapon props (`heldWeaponMeshes`), and transparent 3D studio renders of all 8 special ability models (`gatling`, `ramPlow`, `sawblade`, `cloakSpike`, `harpoon`, `napalm`, `mortar`, `cryoNova`).
+- [x] Wired `captureWeaponAndAbilityThumbnails` and progressive `captureMapThumbnailsAsync` into [GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts) and [App.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/App.tsx) without stalling boot or dropping gameplay frames.
+- [x] Updated [GameIcons.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/GameIcons.tsx) (`WeaponIcon`, `AbilityIcon`, including 3D-accurate `shock` capacitor fallback SVG) and wired real 3D renders across [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), [AbilityBurst.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/AbilityBurst.tsx), [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), [LobbyOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/lobby/LobbyOverlay.tsx), [MapSelectorModal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/MapSelectorModal.tsx), and [GarageOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/garage/GarageOverlay.tsx).
+- [x] Eliminated the compressed Garage summary strip and 2-row dock squeeze ([GarageOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/garage/GarageOverlay.tsx), [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css)): moved Driver stats + 3D Ability readout to a spacious floating left panel (`.garage-hud-panel`) and turned `.garage-dock` into a clean single-row carousel leaving the 3D kart center stage unobstructed.
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Inspect the authentic 3D WebGL map photos (Title, Lobby, Track Selector), 3D weapon & ability renders (Race HUD, Pickup Notice, Combat Feed, Ability Burst, Garage), and the uncluttered Pit Garage layout in the browser.
+
+### Previous Task: Full UI Width & Content-Fit Audit (Fixing Button/Card Squeeze Across All Screens)
+
+### 🟢 Completed
+- [x] Fixed `.title-mode-row` equal-width grid squeeze (seen on `"MULTIPLAYER"` in screenshot) in [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css) by switching to content-aware flex sizing (`flex: 1 0 auto; white-space: nowrap`) with widened `.title-launch-deck` (`496px`) and `.title-track-card` (`460px`).
+- [x] Fixed Pit Garage card grids (`repeat(auto-fit, minmax(168px, 1fr))`), `.garage-tab` (`flex-shrink: 0`), `.garage-mini-stats` (`min-width: 82px`), and `.garage-body-split` breakpoint (`1180px`) so part/driver cards never crush text.
+- [x] Fixed Race HUD `.loadout-slot` truncation (`min-width: 224px; max-width: 276px`), widened `.classification-timing` (`186px`) for long track names, and widened `.speed-telemetry-wing` (`140px`) clear of the overlapping dial.
+- [x] Fixed `.action` (`white-space: nowrap`), `.action-row > *` (`flex: 1 0 auto`), Lobby `.lobby-layout` (`minmax(340px, 440px)`), Modal `.race-dialog` (`480px`), `.track-entry-footer .action` (`flex-shrink: 0`), Replay `.menu-heading` wrapping & `.replay-tag` truncation, and `.ridge-status` gap in [loading.css](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/loading.css).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Visually inspect `.title-mode-row` (`Garage`, `Multiplayer`, `Replay`), Pit Garage grids, Race HUD loadout slots, Lobby, Modals, and Replay headers across desktop and mobile viewports.
+
+### Previous Task: Yellow-Orange Color Mixing, Logo Redesign, Spacious Typography & Copy Declutter
+
+### 🟢 Completed
+- [x] Redesigned [apex-ridge-mark.svg](file:///Users/saifsapple/Documents/Work/go-kart/public/apex-ridge-mark.svg) and `TitleEmblem` ([GameIcons.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/GameIcons.tsx)) around the molten yellow-to-orange (`#ffd23f` → `#ff6b1a`) smoked-carbon identity.
+- [x] Updated [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css), [loading.css](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/loading.css), [HudVectors.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/HudVectors.tsx), and [Minimap.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/Minimap.tsx) with warm yellow-orange color mixing, 8px-grid breathing room, clean rounded corners (eliminating curved border-left hooks and nested sub-boxes).
+- [x] Decluttered text and removed AI jargon (`CALLSIGN // SPEC`, duplicate subtitles, redundant card indices) across [GarageOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/garage/GarageOverlay.tsx), [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), [LobbyOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/lobby/LobbyOverlay.tsx), and [MapSelectorModal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/MapSelectorModal.tsx).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Visually inspect the redesigned yellow-orange logo, Pit Garage spec panel spacing, decluttered Title/Garage/Lobby cards, and Race HUD in the browser.
+
+### Previous Task: Creative Editorial Motorsport UI Overhaul (Depth, Asymmetry, Bespoke Vector Art & Kinetic Polish)
+
+### 🟢 Completed
+- [x] Replaced generic uniform boxes in [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css) with asymmetrical chamfered motorsport geometry (`--cut-sm`..`--cut-xl`), subtle SVG film-grain texture (`--noise-svg`), specular rim highlights over `rgba(0, 0, 0, 0.8)` carbon-glass surfaces, overlapping editorial typography (`.card-ghost-index`), and staggered cascade animations (`card-cascade`).
+- [x] Expanded [HudVectors.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/HudVectors.tsx) with 16 unique engineering blueprint vectors (one per Wheel, Spoiler, Exhaust, and Livery part), `SectorChevronBar`, sculptural `TachometerGauge`, `AbilityChargeRing`, `WeaponReticleFrame`, `CountdownGantryVector`, and `ViewfinderBrackets`.
+- [x] Overhauled [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), [GarageOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/garage/GarageOverlay.tsx) (asymmetric `.garage-spec-wing` + vivid 3D kart cards with angled `rgba(0,0,0,0.82)` nameplates), [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx) (sculptural overlapping tachometer dial + protruding loadout pods + chevron sector bar), [LobbyOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/lobby/LobbyOverlay.tsx), [MapSelectorModal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/MapSelectorModal.tsx), and [ReplayOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/replay/ReplayOverlay.tsx).
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Visually inspect the redesigned Title masthead, Pit Garage asymmetric spec wing & 16-part vector blueprints, Race HUD overlapping tachometer + loadout pods, Lobby, Track Selector, and Replay viewfinder in the browser.
+
+### Previous Task: Immersive Vector HUD, Alpha Glass Surfaces, Tactile Micro-Interactions & Game Card Art Redesign
+
+### 🟢 Completed
+- [x] Updated global CSS design tokens and component rules in [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css), [loading.css](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/loading.css), and [ability-burst.css](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/ability-burst.css) so every UI panel, card, button, badge, input, modal, and HUD module uses `rgba(0, 0, 0, 0.8)` / dark alpha glass surfaces (`backdrop-filter: blur(12px)`) with tactile hover/active animations, specular sheen sweeps, and `prefers-reduced-motion` support.
+- [x] Created modular vector HUD artwork ([HudVectors.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/HudVectors.tsx)) and shared card texture registry ([CardBackgrounds.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/CardBackgrounds.ts)).
+- [x] Redesigned [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), [Minimap.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/Minimap.tsx), [VoiceCalloutPill.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/VoiceCalloutPill.tsx), and [ReplayOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/replay/ReplayOverlay.tsx) with custom vector telemetry (240° radial tachometer + redline + boost turbine + drift arc, checkered rank crest, radial ability charge ring, weapon targeting reticle, countdown gantry ring, GPS radar minimap with directional chevron) and `lucide-react` icons (replacing Unicode arrows and raw glyphs).
+- [x] Redesigned [GarageOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/garage/GarageOverlay.tsx), [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), [LobbyOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/lobby/LobbyOverlay.tsx), [MapSelectorModal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/MapSelectorModal.tsx), [RaceDialogs.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceDialogs.tsx), [LoadingSplash.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/LoadingSplash.tsx), [Modal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/Modal.tsx), and [App.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/App.tsx) with full-bleed background imagery on all Garage/Title/Lobby/Track cards, `rgba(0, 0, 0, 0.8)` scrims, `data-lenis-prevent="true"` scroll safety, and `lucide-react` icons.
+- [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### ⚪ Pending (Manual Verification by User)
+- [ ] Inspect Title, Pit Garage (Driver, Paint, Wheels, Spoiler, Exhaust, Livery cards), Multiplayer Lobby, Track Selector, Race HUD (Tachometer, Loadout Rings, Radar Minimap, Countdown Gantry), Pause/Results dialogs, and Replay Director in the browser across desktop and mobile viewports.
+
+### Previous Task: Realistic 3D Human Driver & Tandem Passenger Models
+
+### 🟢 Completed
+- [x] Created [humanAnatomy.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/humanAnatomy.ts) (`buildHumanAnatomyBase`) replacing blocky/cartoon limbs & mascot rigs with anatomically proportioned seated human rigs (`driver` and `gunner` postures): compound-lofted chest/ribcage/waist/pelvis with suit zipper placket, waist race belt & 4-point harness, seated thighs + kneepads + shins + laced motorsport boots (`seatedLegs` / `boots`), contoured bicep/forearm sleeves (`upper`/`lower`), articulated multi-finger gloved hands (`glove`/`fingers` + opposable thumb), anatomical neck, and sculpted human skull/jawline/chin/nose/mouth/ears/eyes/eyebrows/hair (`humanHead` / `racerFace`).
+- [x] Created [characterGear.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/characterGear.ts) (`attachCharacterRaceGear`) building realistic human-scaled Snell full-face and open-face racing helmets (`hood`) with translucent polycarbonate visors revealing real eyes, padded interior brow rims/chinstraps, and character-specific race gear/hair (`kira`, `bram`, `niko`, `sora`, `tessa`, `dax`, `mila`, `reno`).
+- [x] Wired both modules into [kartModel.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/kartModel.ts), synced driver/gunner resting positions in [GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts), and updated [racingAssets.test.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/racingAssets.test.ts) to verify `humanHead`, `hood`, `boots`, GLB chassis/wheel mounts, and full tandem animation fidelity. Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
+
+### Previous Task: Missile Velocity Alignment, Air-Map VFX Altitude Sync & Slope-Adaptive TPP Camera
 
 ### 🟢 Completed
 - [x] Fixed 3D missile attitude & climb/dive physics via C1-smooth `stepLoftedRocketFlight` ([physics.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/physics.ts)) and velocity-aligned quaternion orientation `orientRocketAlongFlight` with slerp smoothing ([GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts)) + synchronized `replay.ts` & `replay.test.ts`.
@@ -474,3 +579,81 @@ and readable at increased text size.
 ## Intro music and combat effects
 - Completed — race music starts during boarding. Fitted shield plates, branching electrical discharges, ballistic sparks, gun flashes, smoke, and revised weapon models replace generic effects.
 - Verified — 57 tests, type check and production build passed. Verified continuous Web Audio playback through GO and inspected combat effects in WebGL. Live multiplayer was not tested.
+
+## Obsidian Caldera
+- [x] Added cratered basalt peaks with animated lava channels, cooling edges, arcing ejecta, ash and warm spill light. Anchored the main channels at the existing trenches using nearest-road clearance. Preserved race hazards and collision rules.
+- [x] Replaced three scroll updates on a shared lava texture with a single clock-based update. Scaled particle counts by quality, culled distant fountains and kept reduced-motion scenery static.
+- [ ] Source review only. In-game river alignment, shader appearance and frame rate are unverified. No browser or automated checks performed.
+
+## New Year sky show and dark interface
+- [x] Added paired fireworks, trails, willow and ring bursts, and five sky formations. The start and finish read Happy New Year 2027 for this edition. The finish stays lit. Wishes, signs and HUD greetings follow the race edition and the existing UTC event window.
+- [x] Restyled title, loading accents, course selector, lobby, garage, instruments, dialogs and replay controls with 70% black panels, white text, gold highlights and separate warning colors.
+- [ ] Source review only. Live shader appearance, performance and contrast across maps remain unverified. Automated tests and browser checks skipped per request.
+
+## Driver ability effects
+- [x] Added 1.8-second player callouts with driver colors, ability names, action text and eight edge motifs. Harpoon feedback reflects actual target acquisition. Preserved warnings, pause timing and reduced-motion text.
+- [x] Shared the eight silhouettes with pooled in-world bursts for local drivers, AI, remote drivers and replays. Registered their textures for startup and disposal.
+- [ ] In-game timing, narrow-screen fit and graphics performance remain unverified. No automated tests or browser review performed.
+
+## Weapon detail and startup
+- [x] Refined all eight in-engine weapon props with fitted hardware and added eight release textures to the existing pooled sprites. Wired live, remote hazard and replay events.
+- [x] Gated title, shortcuts and direct starts on crew, surface and effect loading, thumbnail creation and first render. Added an alpine splash with item-based progress and a retry action. Missing required assets now keep the splash visible instead of silently replacing the crew.
+- [ ] Live WebGL appearance, timings and network error recovery remain unverified. Source review only per user instructions.
+
+## Nitro and hover firetails
+
+- [x] Replaced flat cones with textured, nozzle-anchored jets. Each uses a shared turbulence map, crossed ribbons and an end glow in one draw. Animation follows race, replay or showcase time.
+- [x] Added speed-dependent exhaust length and rearward sweep beneath folded wheels. Aligned preview wheel height with hover races.
+- [ ] In-game appearance and performance remain unverified. No automated tests or browser review performed.
+
+## Realism correction
+
+- [x] Reviewed the MakeHuman source renderer, original inverse bind matrices, Blender simplification, material depth handling, two-joint IK and vehicle construction references.
+- [x] Restored original mesh attributes and embedded texture payloads for all five humans. Removed unused animation and facial target data during packaging.
+- [x] Corrected joint orientation using rest transforms and two-joint IK. Separated skin, eyes, hair and clothing materials. Added fitted harnesses and rebuilt the tandem bodywork, controls, suspension and wheels.
+- [x] Manually reviewed posed geometry in Blender across three crew pairings. Adjusted seat clearance, hand placement and rail mounts. The supporter’s fingers still sit loosely around the rail in the last close-up.
+- [ ] In-game movement, WebGL materials and performance remain unverified. Five higher-detail crew files total about 21.5 MB across eight presets. No automated checks run at the user's request.
+
+## New Year event and graphics
+
+### Implementation status
+- [x] Reviewed camera-centered material detail, speed stretch, instanced scenery LODs, ACES, shadow tracking, environment lighting and existing PBR assets.
+- [x] Implemented Midnight Horizon, a separate 4.91 km layout, and seasonal lighting and countdowns across all six existing maps. New races use the annual December 26 – January 7 UTC window. The server sets the edition for multiplayer and replays store it.
+- [x] Added camera-distance ambient occlusion, motion-sensitive peripheral blur, adaptive pixel budgets, focus-dependent detail, shadow and PBR refinements. Crisp and software rendering bypass the HDR screen pass.
+- [x] Added a cable-stayed night course, rooftop firework launches, colored light spill, spatial reports, finish drones and foil showers.
+- [x] Adapted five CC0 MakeHuman avatars to eight presets using Blender. Added seated skeletal animation, walking and boarding, headsets, gesture and weapon targeting for the driver and supporter. Updated kart seat edges, diffuser, fasteners, and brake LEDs.
+- [ ] Visual review of rider fit, lighting, replay and performance remains pending. Earlier TypeScript and 67 tests passed before later changes. Per user request, automated testing stopped before the avatar and venue refinements. No browser review performed.
+
+### Completed
+
+- [x] Reviewed the six-map catalog, shared course geometry, Stratosphere Skyway hover behavior, track selection, multiplayer countdown, and replay setup. Documented the proposed event and implementation sequence below.
+
+### Player experience
+
+**Midnight Horizon** is the working name for a new point-to-point hover-kart race above a cloud sea. The grid faces a distant city skyline at blue hour. The course climbs through a gap in the clouds, crests into a wide horizon reveal, sweeps around a distant fireworks display, then descends toward an illuminated “Happy New Year” finish. Use broad turns and shallow grades for the initial layout. Set the published distance after measuring and playtesting the graybox. Keep the existing steering, boost, combat, and recovery controls.
+
+Use the existing starting lights as the in-race countdown. On GO, a distant first burst signals midnight and the skyline shifts to its celebration lighting. At the finish, steady gold arches and a recurring distant display give every racer a view of the finale. Match the visual treatment to each existing map.
+
+| Map | Celebration treatment |
+| --- | --- |
+| Pinecrest Pass | Lodge string lights and gold pennants around the grid and finish |
+| Neo District | Rooftop countdown screens and a coordinated skyline light sweep |
+| Obsidian Caldera | Gold rim lanterns and a finish marquee visually distinct from geysers |
+| Glacier Summit | Warm lantern arches and snow-lit banners with clear ice-patch visibility |
+| Stratosphere Skyway | Illuminated balloon envelopes and distant fireworks below the deck |
+| Redrock Dunes | Finish-village lanterns and banners across the canyon overlook |
+
+### Original implementation plan and acceptance criteria
+
+- **Separate course geometry from scenery.** Extract a shared, versioned course definition from `src/game/trackMath.ts` with samples, distance, start and finish, bounds, boost pads, and pickup anchors. Keep all six current maps mapped to the existing course. Pass the active course through the world builders, physics, bots, cameras, minimap, progress, recovery, combat placement, and replay. Check multiplayer rules that use course-relative distances or pickup indices. Establish legacy parity before introducing the new route.
+- **Build and tune Midnight Horizon.** Register the new map in `src/game/maps.ts`. Graybox its own route and tune the grid, lines of sight, overtaking widths, camera clearance, and finish runoff with bots. Reuse the sky-deck geometry helpers and model hover capability as map data so both aerial maps use the same kart, camera, and weapon-height behavior. Build a dedicated night world with cloud layers, city silhouettes, edge lights, and a finish arch. Add the map preview and derive its published length from the measured route.
+- **Add one reusable celebration layer.** Store per-map decoration anchors and colors in data. Attach the layer to the world lifecycle in `buildWorldByMapId` so it disposes on map changes. Place decor and particles outside the playable corridor and keep existing hazard cues readable. Use instanced props, bounded particle pools, distance culling, and restrained exposure. Offer a static-light version for reduced motion and a lower effects tier for constrained devices. Keep audio within existing volume controls if celebration sound effects are added.
+- **Wire event availability into the existing flow.** Use a shared event definition with a stable edition ID and a configured UTC window. Treat the multiplayer room server as authoritative and use the same published window for offline availability. Feature the course in the track selector and lobby during the event and keep it an explicit choice. Use the existing typed WebSocket flow to validate availability at race start and freeze the map, course revision, and event edition for the race. If the event ends in the lobby, return the selection to a standard course with a clear status message. Let active races and race restarts retain their frozen context. Fall back to Pinecrest for an expired saved event selection.
+- **Keep races and replays consistent.** Drive visual cues from a seeded timeline anchored to race start. Use the multiplayer start timestamp and replay clock so seeking, pause, restart, and repeated countdown messages produce consistent cues. Store the course revision and event context with new replays and resolve older replays through the existing course. Keep historical content available for playback after the event ends. Provide a visible, keyboard-accessible event entry and clear availability text in the existing UI.
+- [ ] **Verify before release.** Cover legacy course parity, start and finish, world/physics/minimap alignment, hover and combat placement, event-window boundaries, room validation and synchronization, old replays, and deterministic replay seeking. Run `npm run lint` and `node --import tsx --test src/game/*.test.ts`. Prepare manual checks for solo and multiplayer starts and finishes, all six decorated maps, expiry during a lobby or race, reduced motion, and narrow screens. Compare frame time, draw calls, and resource use with Stratosphere Skyway on agreed hardware, including repeated map changes. Reserve browser verification for a user request.
+
+### Proposed launch defaults and decisions
+
+- Limited-time access for new races, with completed event replays available afterward. The annual window uses UTC and the year displayed is the incoming year.
+- The first release uses standard race rules and existing vehicle controls. Free flight, event rewards, and leaderboards are outside this plan.
+- The existing Three.js and React stack supports the proposed effects. GSAP is an option if a later UI pass needs coordinated timelines and would require approval to add.

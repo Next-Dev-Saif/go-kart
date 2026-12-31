@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   ChevronRight,
   Film,
   Keyboard,
@@ -9,13 +10,17 @@ import {
   X,
 } from 'lucide-react';
 import type { CharacterDef } from '../../../game/catalog';
-import type { MapDef } from '../../../game/maps';
+import { newYearEdition, trackBadge, type MapDef } from '../../../game/maps';
 import { formatRaceTime } from '../../../utils/raceFormat';
 import { AbilityIcon } from '../../GameIcons';
+import { CARD_TEXTURES } from '../../core/CardBackgrounds';
 
 interface TitleScreenProps {
   map: MapDef;
+  mapThumbUrl?: string;
   driver: CharacterDef;
+  driverThumbUrl?: string;
+  abilityThumbUrl?: string;
   bestTime: number | null;
   hasReplay: boolean;
   onRace: () => void;
@@ -23,6 +28,7 @@ interface TitleScreenProps {
   onGarage: () => void;
   onLobby: () => void;
   onReplay: () => void;
+  onTutorial: () => void;
 }
 
 const CONTROL_BINDINGS = [
@@ -36,10 +42,13 @@ const CONTROL_BINDINGS = [
   { keys: 'Esc', label: 'Pause Race' },
 ] as const;
 
-/** Perimeter-anchored pre-race UI leaving the live 3D tandem kart showcase unobstructed. */
+/** Spacious pre-race perimeter HUD keeping the 3D tandem kart showcase unobstructed. */
 export function TitleScreen({
   map,
+  mapThumbUrl,
   driver,
+  driverThumbUrl,
+  abilityThumbUrl,
   bestTime,
   hasReplay,
   onRace,
@@ -47,15 +56,17 @@ export function TitleScreen({
   onGarage,
   onLobby,
   onReplay,
+  onTutorial,
 }: TitleScreenProps) {
   const [controlsOpen, setControlsOpen] = useState(false);
+  const edition = newYearEdition();
 
   return (
     <main className="starting-grid">
       <header className="title-header">
         <h1 className="game-brand">
           <img src="/apex-ridge-mark.svg" alt="" width="44" height="36" />
-          <span>Apex Ridge</span>
+          <span>Apex <em>Ridge</em></span>
         </h1>
 
         <div className="title-header-tools">
@@ -63,19 +74,36 @@ export function TitleScreen({
             type="button"
             className="title-driver-chip"
             onClick={onGarage}
-            aria-label={`Active driver ${driver.name}, ability ${driver.abilityName}. Open Garage`}
+            aria-label={`Active driver ${driver.name}. Open Garage`}
           >
+            <img
+              src={driverThumbUrl ?? CARD_TEXTURES.suit}
+              alt=""
+              className="card-bg-media"
+              width={200}
+              height={120}
+              draggable={false}
+            />
+            <span className="card-bg-scrim" aria-hidden="true" />
             <span className="title-driver-badge" aria-hidden="true">
-              <AbilityIcon id={driver.abilityId} className="w-5 h-5" />
+              <AbilityIcon id={driver.abilityId} thumbUrl={abilityThumbUrl} className="w-7 h-7" />
             </span>
             <span className="title-driver-meta">
               <strong>{driver.name}</strong>
               <small>
-                {driver.abilityName}
-                {bestTime !== null ? ` · Best ${formatRaceTime(bestTime, 2)}` : ' · Edit Kart'}
+                {bestTime !== null ? `Best ${formatRaceTime(bestTime, 2)}` : 'Garage'}
               </small>
             </span>
-            <ChevronRight size={16} aria-hidden="true" />
+            <ChevronRight size={16} className="title-chip-chevron" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="title-controls-btn"
+            onClick={onTutorial}
+          >
+            <BookOpen size={17} aria-hidden="true" />
+            <span>Guide</span>
           </button>
 
           <button
@@ -99,7 +127,7 @@ export function TitleScreen({
         >
           <div className="title-controls-head">
             <div>
-              <span className="eyebrow">Key Bindings</span>
+              <span className="eyebrow">Bindings</span>
               <h2>Controls</h2>
             </div>
             <button
@@ -126,62 +154,65 @@ export function TitleScreen({
 
       <div className="title-dock">
         <button
-          className="title-track-card"
+          className={map.id === 'horizon' ? 'title-track-card is-seasonal' : 'title-track-card'}
           type="button"
           data-open-maps="true"
           onClick={onMaps}
           aria-label={`Selected track ${map.name}, ${map.difficulty}, ${map.lengthLabel}. Switch track`}
         >
-          <div className="title-track-media">
-            <img src={map.bannerUrl} alt="" width="112" height="76" draggable={false} />
-            <span className="title-track-badge">{map.badgeText}</span>
+          <img src={mapThumbUrl ?? map.bannerUrl} alt="" className="card-bg-media" width={480} height={270} draggable={false} />
+          <span className="card-bg-scrim" aria-hidden="true" />
+
+          <div className="title-track-top">
+            <span className="title-track-badge">{map.id === 'horizon' && edition ? edition : trackBadge(map, edition)}</span>
           </div>
-          <div className="title-track-info">
-            <span className="eyebrow">Selected Track</span>
-            <strong>{map.name}</strong>
-            <small>
-              {map.difficulty} · {map.lengthLabel} · {map.hazardSummary}
-            </small>
+
+          <div className="title-track-bottom">
+            <div className="title-track-info">
+              <strong>{map.name}</strong>
+              <small>{map.difficulty} · {map.lengthLabel}</small>
+            </div>
+            <span className="title-track-switch" aria-hidden="true">
+              Switch
+              <ChevronRight size={15} />
+            </span>
           </div>
-          <span className="title-track-switch" aria-hidden="true">
-            Switch
-            <ChevronRight size={16} />
-          </span>
         </button>
 
         <section className="title-launch-deck" aria-label="Race modes and launch">
           <nav className="title-mode-row" aria-label="Main menu">
             <button type="button" className="title-mode-card" onClick={onGarage}>
-              <SlidersHorizontal size={18} aria-hidden="true" />
-              <span>
-                <strong>Garage</strong>
-                <small>Kart &amp; Driver</small>
-              </span>
+              <img src={CARD_TEXTURES.carbon} alt="" className="card-bg-media" width={200} height={100} draggable={false} />
+              <span className="card-bg-scrim" aria-hidden="true" />
+              <SlidersHorizontal size={17} aria-hidden="true" />
+              <strong>Garage</strong>
             </button>
             <button type="button" className="title-mode-card" onClick={onLobby}>
-              <Users size={18} aria-hidden="true" />
-              <span>
-                <strong>Multiplayer</strong>
-                <small>Online Rooms</small>
-              </span>
+              <img src={CARD_TEXTURES.cyber} alt="" className="card-bg-media" width={200} height={100} draggable={false} />
+              <span className="card-bg-scrim" aria-hidden="true" />
+              <Users size={17} aria-hidden="true" />
+              <strong>Multiplayer</strong>
             </button>
             {hasReplay && (
               <button type="button" className="title-mode-card" onClick={onReplay}>
-                <Film size={18} aria-hidden="true" />
-                <span>
-                  <strong>Replay</strong>
-                  <small>Last Match</small>
-                </span>
+                <img src={CARD_TEXTURES.asphalt} alt="" className="card-bg-media" width={200} height={100} draggable={false} />
+                <span className="card-bg-scrim" aria-hidden="true" />
+                <Film size={17} aria-hidden="true" />
+                <strong>Replay</strong>
               </button>
             )}
           </nav>
 
           <button className="grid-start" type="button" data-start="true" onClick={onRace}>
+            <img src={mapThumbUrl ?? map.bannerUrl} alt="" className="card-bg-media" width={480} height={270} draggable={false} />
+            <span className="card-bg-scrim" aria-hidden="true" />
             <span className="grid-start-label">
-              <strong>Race Offline</strong>
-              <small>Solo 4-Kart Grid · {map.lengthLabel}</small>
+              <strong>Start Race</strong>
+              <small>{map.name}</small>
             </span>
-            <ArrowRight size={20} aria-hidden="true" />
+            <span className="grid-start-arrow-wrap" aria-hidden="true">
+              <ArrowRight size={20} />
+            </span>
           </button>
         </section>
       </div>

@@ -1,6 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 80" role="img" aria-label="Apex Ridge">
-<rect width="96" height="80" rx="16" fill="#20292d"/>
-<path d="M8 61 39 14h17L25 61Z" fill="#c6e3cf"/>
-<path d="m36 61 19-29h18q12 0 8 10-2 6-12 10l11 9H60L49 50l8-10h-1L43 61Z" fill="#f3c4b1"/>
-<path d="M12 66h61l-5 4H9Z" fill="#bac9e8"/>
+  <defs>
+    <linearGradient id="ar-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14110b" />
+      <stop offset="100%" stop-color="#090a0d" />
+    </linearGradient>
+    <linearGradient id="ar-gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffe066" />
+      <stop offset="55%" stop-color="#ffae2b" />
+      <stop offset="100%" stop-color="#ff6b1a" />
+    </linearGradient>
+    <linearGradient id="ar-orange" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff9f1c" />
+      <stop offset="100%" stop-color="#ea4c0f" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="92" height="76" rx="16" fill="url(#ar-bg)" stroke="url(#ar-gold)" stroke-width="2.5" />
+  <!-- Primary Alpine Apex Blade -->
+  <path d="M14 58L41 15H55L28 58Z" fill="url(#ar-gold)" />
+  <path d="M41 15L48 15L38 31L33 27Z" fill="#fff7dc" opacity="0.92" />
+  <!-- Sweeping Ridge Speed Slash -->
+  <path d="M38 58L56 29H73C81 29 84 36 79 42C76 46 70 47 65 48L78 58H62L50 47L58 37H53L40 58Z" fill="url(#ar-orange)" />
+  <!-- Under-track velocity line -->
+  <path d="M14 64H80L75 68H11Z" fill="url(#ar-gold)" opacity="0.9" />
 </svg>

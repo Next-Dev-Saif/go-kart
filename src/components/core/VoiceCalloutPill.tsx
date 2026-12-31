@@ -1,25 +1,35 @@
-import { MessageSquare } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Radio } from 'lucide-react';
 import type { HudSnapshot } from '../../game/GameEngine';
 
 interface VoiceCalloutPillProps {
   callout: NonNullable<HudSnapshot['voiceCallout']>;
 }
 
-const DIRECTION_ARROW = {
-  left: '◀ ',
-  right: '▶ ',
-  ahead: '▲ ',
-  behind: '▼ ',
-} as const;
+function DirectionIcon({ direction }: { direction: 'left' | 'right' | 'ahead' | 'behind' }) {
+  switch (direction) {
+    case 'left':
+      return <ChevronLeft size={14} strokeWidth={2.6} />;
+    case 'right':
+      return <ChevronRight size={14} strokeWidth={2.6} />;
+    case 'ahead':
+      return <ChevronUp size={14} strokeWidth={2.6} />;
+    case 'behind':
+      return <ChevronDown size={14} strokeWidth={2.6} />;
+  }
+}
 
-/** Shared character voice subtitle pill with spatial direction cue for rivals. */
+/** Shared character voice subtitle pill with Lucide spatial direction cue for rivals. */
 export function VoiceCalloutPill({ callout }: VoiceCalloutPillProps) {
-  const arrow = !callout.isPlayer && callout.direction ? DIRECTION_ARROW[callout.direction] : '';
   return (
     <div className={`voice-callout ${callout.isPlayer ? 'is-player' : ''}`}>
-      <MessageSquare size={14} aria-hidden="true" />
+      <Radio size={14} aria-hidden="true" />
       <strong>
-        {callout.isPlayer ? callout.racerName : `${arrow}Rival · ${callout.racerName}`}
+        {!callout.isPlayer && callout.direction && (
+          <span className="voice-callout-dir" aria-hidden="true">
+            <DirectionIcon direction={callout.direction} />
+          </span>
+        )}
+        {callout.isPlayer ? callout.racerName : `Rival · ${callout.racerName}`}
       </strong>
       <span>“{callout.text}”</span>
     </div>

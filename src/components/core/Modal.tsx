@@ -1,10 +1,18 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
-interface ModalProps { title: string; eyebrow?: string; onClose: () => void; children: ReactNode; wide?: boolean }
+interface ModalProps {
+  title: string;
+  eyebrow?: string;
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+  bare?: boolean;
+  className?: string;
+}
 
 /** Scroll-safe dialog with focus containment, Escape dismissal and focus restoration. */
-export function Modal({ title, eyebrow, onClose, children, wide }: ModalProps) {
+export function Modal({ title, eyebrow, onClose, children, wide, bare, className }: ModalProps) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
@@ -24,8 +32,30 @@ export function Modal({ title, eyebrow, onClose, children, wide }: ModalProps) {
     document.addEventListener('keydown', handleKey, true);
     return () => { document.removeEventListener('keydown', handleKey, true); previous?.focus(); };
   }, []);
-  return <div className="dialog-backdrop"><div ref={panel} className={`race-dialog ${wide ? 'race-dialog--wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-    <header className="dialog-heading"><div>{eyebrow && <p className="eyebrow">{eyebrow}</p>}<h2>{title}</h2></div>
-      <button type="button" className="icon-button" onClick={onClose} aria-label={`Close ${title}`}><X size={20} /></button></header>{children}
-  </div></div>;
+  const classes = [
+    'race-dialog',
+    wide ? 'race-dialog--wide' : '',
+    bare ? 'race-dialog--bare' : '',
+    className ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    <div className="dialog-backdrop" data-lenis-prevent="true">
+      <div ref={panel} className={classes} role="dialog" aria-modal="true" aria-label={title}>
+        {!bare && (
+          <header className="dialog-heading">
+            <div>
+              {eyebrow && <p className="eyebrow">{eyebrow}</p>}
+              <h2>{title}</h2>
+            </div>
+            <button type="button" className="icon-button" onClick={onClose} aria-label={`Close ${title}`}>
+              <X size={20} />
+            </button>
+          </header>
+        )}
+        {children}
+      </div>
+    </div>
+  );
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GarageOverlay } from './components/GarageOverlay';
+import { LoadingSplash } from './components/page-sections/title/LoadingSplash';
 import { TitleScreen } from './components/page-sections/title/TitleScreen';
 import { PauseMenu, ResultsMenu } from './components/page-sections/race/RaceDialogs';
 import { LobbyOverlay } from './components/LobbyOverlay';
@@ -15,9 +16,14 @@ import {
   type KartCustomization,
 } from './game/catalog';
 import { GameEngine, type EngineMode, type HudSnapshot } from './game/GameEngine';
-import { MAPS, isValidMapId, loadSelectedMap, saveSelectedMap, type MapId } from './game/maps';
+import { MAPS, newYearEdition, isValidMapId, loadSelectedMap, saveSelectedMap, type MapId } from './game/maps';
 import { MultiplayerClient } from './game/multiplayerClient';
 import type { RoomSnapshot } from './game/protocol';
+import {
+  hasCompletedTutorial,
+  resetTutorialCompleted,
+  saveTutorialCompleted,
+} from './game/tutorial';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -32,6 +38,7 @@ const INITIAL_HUD: HudSnapshot = {
   abilityCooldown: 0,
   abilityMaxCooldown: 18,
   abilityActiveLabel: null,
+  abilityCue: null,
   topSpeedKmh: 0,
   hitsLanded: 0,
   muted: false,
@@ -46,12 +53,14 @@ const INITIAL_HUD: HudSnapshot = {
   cameraStyle: 'chase',
   isMultiplayer: false,
   currentMapId: 'pinecrest',
+  edition: 0,
   standings: [],
   minimapRacers: [],
   bannerText: null,
   bannerTone: 'info',
   combatFeed: [],
   pickupReveal: null,
+  tutorial: null,
   hasReplay: false,
   replayTime: 0,
   replayDuration: 0,
@@ -66,6 +75,8 @@ const INITIAL_HUD: HudSnapshot = {
 };
 
 export default function App() {
+  const [loading, setLoading] = useState({ loaded: 0, total: 0, failed: false });
+  const [ready, setReady] = useState(false);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const mpRef = useRef<MultiplayerClient | null>(null);
@@ -76,11 +87,17 @@ export default function App() {
   const [bestTime, setBestTime] = useState<number | null>(() => loadBestTime());
   const [newRecord, setNewRecord] = useState(false);
   const [kartThumbnails, setKartThumbnails] = useState<Record<string, string>>({});
+  const [weaponThumbnails, setWeaponThumbnails] = useState<Record<string, string>>({});
+  const [abilityThumbnails, setAbilityThumbnails] = useState<Record<string, string>>({});
+  const [mapThumbnails, setMapThumbnails] = useState<Record<string, string>>({});
   const [selectedMap, setSelectedMap] = useState<MapId>(() => {
     const param = new URLSearchParams(window.location.search).get('map');
-    if (isValidMapId(param)) return param;
+    if (isValidMapId(param) && (param !== 'horizon' || newYearEdition())) return param;
     return loadSelectedMap();
   });
+  useEffect(() => {
+    setBestTime(loadBestTime(selectedMap === 'horizon'));
+  }, [selectedMap]);
   const [lobbyCourse, setLobbyCourse] = useState<MapId>();
   const [mapModalOpen, setMapModalOpen] = useState(false);
 
@@ -99,6 +116,9 @@ export default function App() {
   roomSnapRef.current = roomSnap;
   const selectedMapRef = useRef<MapId>(selectedMap);
   selectedMapRef.current = selectedMap;
+  const mapModalOpenRef = useRef(mapModalOpen);
+  mapModalOpenRef.current = mapModalOpen;
+  const tutorialActiveRef = useRef(false);
 
   const syncBodyState = useCallback((mode: EngineMode) => {
     hudModeRef.current = mode;
@@ -121,31 +141,55 @@ export default function App() {
     const mp = new MultiplayerClient();
     mpRef.current = mp;
 
-    const engine = new GameEngine(
-      container,
-      customRef.current,
-      {
-        onHudUpdate: (snap) => {
-          const prevMode = hudModeRef.current;
-          if (snap.mode !== prevMode) {
-            syncBodyState(snap.mode);
-            if (snap.mode === 'gameover' && prevMode === 'playing') {
-              const isBest = saveBestTime(snap.raceTime);
-              if (isBest) setBestTime(snap.raceTime);
-              setNewRecord(isBest);
+    let cancelled = false;
+    const fail = () => {
+      cancelled = true;
+      setLoading(state => ({ ...state, failed: true }));
+    };
+    let engine: GameEngine;
+    try {
+      engine = new GameEngine(
+        container,
+        customRef.current,
+        {
+          onLoading: (loaded, total) => {
+            if (!cancelled) setLoading({ loaded, total, failed: false });
+          },
+          onHudUpdate: (snap) => {
+            const prevMode = hudModeRef.current;
+            tutorialActiveRef.current = Boolean(snap.tutorial?.active);
+            if (snap.mode === 'title' && snap.currentMapId !== selectedMapRef.current) {
+              setSelectedMap(snap.currentMapId);
             }
-          }
-          setHud(snap);
+            if (snap.tutorial?.completed) {
+              saveTutorialCompleted();
+            }
+            if (snap.mode !== prevMode) {
+              syncBodyState(snap.mode);
+              if (snap.mode === 'gameover' && prevMode === 'playing' && !snap.tutorial?.active) {
+                const isBest = saveBestTime(snap.raceTime, snap.currentMapId === 'horizon');
+                if (isBest) setBestTime(snap.raceTime);
+                setNewRecord(isBest);
+              }
+            }
+            setHud(snap);
+          },
+          onEmitGesture: (event) => mp.send({ type: 'race:gesture', event }),
+          onEmitState: (state) => mp.send({ type: 'race:state', state }),
+          onEmitEvent: (event) => mp.send({ type: 'race:event', event }),
+          onEmitPickup: (crateIndex) => mp.send({ type: 'race:pickup', crateIndex }),
+          onEmitHit: (targetId, kind, eventId) => mp.send({ type: 'race:hit', targetId, kind, eventId }),
+          onEmitFinish: (finishTime) => mp.send({ type: 'race:finish', finishTime }),
         },
-        onEmitGesture: (event) => mp.send({ type: 'race:gesture', event }),
-        onEmitState: (state) => mp.send({ type: 'race:state', state }),
-        onEmitEvent: (event) => mp.send({ type: 'race:event', event }),
-        onEmitPickup: (crateIndex) => mp.send({ type: 'race:pickup', crateIndex }),
-        onEmitHit: (targetId, kind, eventId) => mp.send({ type: 'race:hit', targetId, kind, eventId }),
-        onEmitFinish: (finishTime) => mp.send({ type: 'race:finish', finishTime }),
-      },
-      selectedMapRef.current,
-    );
+        selectedMapRef.current,
+      );
+    } catch (error) {
+      console.error('Game initialization failed', error);
+      fail();
+      mp.destroy();
+      mpRef.current = null;
+      return;
+    }
     engineRef.current = engine;
 
     mp.setCallbacks({
@@ -169,7 +213,7 @@ export default function App() {
         if (snap.phase === 'countdown' && hudModeRef.current === 'lobby') {
           const pickedMap = snap.mapId ?? 'pinecrest';
           setSelectedMap(pickedMap);
-          engine.startMultiplayerRace(mp.playerId ?? '', snap.players, pickedMap);
+          engine.startMultiplayerRace(mp.playerId ?? '', snap.players, pickedMap, snap.edition);
           syncBodyState('intro');
         } else if (snap.phase === 'lobby' && hudModeRef.current === 'lobby' && snap.mapId && engine.getMapId() !== snap.mapId) {
           engine.setMap(snap.mapId, true);
@@ -184,8 +228,8 @@ export default function App() {
         }
         engine.setMultiplayerCountdown(secs);
       },
-      onGo: () => {
-        engine.triggerMultiplayerGo();
+      onGo: (startAt) => {
+        engine.triggerMultiplayerGo(startAt);
         syncBodyState('playing');
       },
       onGesture: (event) => engine.applyRemoteGesture(event),
@@ -198,15 +242,28 @@ export default function App() {
     // Support ?autostart=1&map=cyberpunk|volcano|ice|pinecrest to start the selected race from the grid
     const params = new URLSearchParams(window.location.search);
     const paramMap = params.get('map');
-    const bootMap = isValidMapId(paramMap) ? paramMap : selectedMapRef.current;
-    if (params.get('autostart') === '1') {
-      engine.startOfflineRace(false, bootMap);
-      syncBodyState('intro');
-    } else {
-      syncBodyState('title');
-    }
+    const bootMap = isValidMapId(paramMap) && (paramMap !== 'horizon' || newYearEdition()) ? paramMap : selectedMapRef.current;
+    const isAutostart = params.get('autostart') === '1';
+    engine.modelsReady.then(() => {
+      if (cancelled) return;
+      if (isAutostart) {
+        engine.startOfflineRace(false, bootMap);
+        syncBodyState('intro');
+      } else if (!hasCompletedTutorial()) {
+        engine.startTutorialRace(bootMap);
+        syncBodyState('playing');
+      } else {
+        syncBodyState('title');
+      }
+      setReady(true);
+    }).catch(error => {
+      if (cancelled) return;
+      console.error('Game assets failed to load', error);
+      fail();
+    });
 
     return () => {
+      cancelled = true;
       engine.dispose();
       mp.destroy();
       engineRef.current = null;
@@ -216,6 +273,7 @@ export default function App() {
 
   // Global keyboard shortcuts (Enter/Space on title, Esc/P pause, M mute, R restart)
   useEffect(() => {
+    if (!ready) return;
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (e.defaultPrevented || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.closest('[role=dialog], [contenteditable=true]')) return;
@@ -224,6 +282,7 @@ export default function App() {
       const mode = hudModeRef.current;
 
       if (mode === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
+        if (mapModalOpenRef.current) return;
         e.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur?.();
         setNewRecord(false);
@@ -246,13 +305,18 @@ export default function App() {
         engineRef.current?.toggleMute();
       } else if (e.code === 'KeyR' && (mode === 'playing' || mode === 'paused') && !hud.isMultiplayer) {
         setNewRecord(false);
-        engineRef.current?.startOfflineRace(false);
-        syncBodyState('intro');
+        if (tutorialActiveRef.current) {
+          engineRef.current?.startTutorialRace();
+          syncBodyState('playing');
+        } else {
+          engineRef.current?.startOfflineRace(false);
+          syncBodyState('intro');
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hud.isMultiplayer, syncBodyState]);
+  }, [ready, hud.isMultiplayer, syncBodyState]);
 
   // Move focus to the current menu heading without touching in-race keyboard input.
   useEffect(() => {
@@ -261,7 +325,7 @@ export default function App() {
       heading.tabIndex = -1;
       heading.focus({ preventScroll: true });
     }
-  }, [hud.mode]);
+  }, [hud.mode, ready]);
 
   const handleCustomizationChange = useCallback((next: KartCustomization) => {
     setCustomization(next);
@@ -296,22 +360,36 @@ export default function App() {
     syncBodyState('garage');
   }, [syncBodyState]);
 
-  // Capture crisp studio 3D kart thumbnails when entering Garage
+  // Capture crisp 3D WebGL thumbnails for karts, weapons, abilities, and maps once models are ready
   useEffect(() => {
-    if (hud.mode !== 'garage') return;
-    if (Object.keys(kartThumbnails).length >= 8) return;
+    if (!ready) return;
     const engine = engineRef.current;
     if (!engine) return;
     let cancelled = false;
+    let cancelMaps: (() => void) | undefined;
+
     engine.modelsReady.then(() => {
       if (cancelled) return;
-      const captured = engine.captureKartThumbnails();
-      if (captured && Object.keys(captured).length > 0) {
-        setKartThumbnails(captured);
+      const karts = engine.captureKartThumbnails();
+      if (karts && Object.keys(karts).length > 0) {
+        setKartThumbnails(karts);
       }
+      const { weapons, abilities } = engine.captureWeaponAndAbilityThumbnails();
+      if (Object.keys(weapons).length > 0) setWeaponThumbnails(weapons);
+      if (Object.keys(abilities).length > 0) setAbilityThumbnails(abilities);
+
+      cancelMaps = engine.captureMapThumbnailsAsync((mapId, url) => {
+        if (!cancelled) {
+          setMapThumbnails((prev) => ({ ...prev, [mapId]: url }));
+        }
+      });
     });
-    return () => { cancelled = true; };
-  }, [hud.mode, kartThumbnails]);
+
+    return () => {
+      cancelled = true;
+      cancelMaps?.();
+    };
+  }, [ready]);
 
   const handleOpenLobby = useCallback(() => {
     setMpError(null);
@@ -323,6 +401,31 @@ export default function App() {
   const handleBackToTitle = useCallback(() => {
     engineRef.current?.setMode('title');
     syncBodyState('title');
+  }, [syncBodyState]);
+
+  const handleOpenTutorial = useCallback(() => {
+    resetTutorialCompleted();
+    setNewRecord(false);
+    setMapModalOpen(false);
+    engineRef.current?.startTutorialRace(selectedMapRef.current);
+    syncBodyState('playing');
+  }, [syncBodyState]);
+
+  const handleTutorialSkipDrill = useCallback(() => {
+    engineRef.current?.skipTutorialDrill();
+  }, []);
+
+  const handleTutorialExitToMenu = useCallback(() => {
+    saveTutorialCompleted();
+    engineRef.current?.exitTutorialRace(false);
+    syncBodyState('title');
+  }, [syncBodyState]);
+
+  const handleTutorialStartRealRace = useCallback(() => {
+    saveTutorialCompleted();
+    setNewRecord(false);
+    engineRef.current?.exitTutorialRace(true);
+    syncBodyState('intro');
   }, [syncBodyState]);
 
   const featured = hud.standings[hud.gridIndex];
@@ -338,112 +441,127 @@ export default function App() {
         className="fixed inset-0 w-full h-full"
       />
 
-      {hud.mode === 'title' && <TitleScreen map={activeMap} driver={activeChar} bestTime={bestTime}
-        hasReplay={hud.hasReplay} onRace={() => handleStartOffline()} onMaps={() => setMapModalOpen(true)}
-        onGarage={handleOpenGarage} onLobby={handleOpenLobby} onReplay={() => engineRef.current?.startReplay('title')} />}
+      {!ready ? <LoadingSplash {...loading} /> : (
+        <>
+          {hud.mode === 'title' && <TitleScreen map={activeMap} mapThumbUrl={mapThumbnails[activeMap.id]} driver={activeChar} driverThumbUrl={kartThumbnails[activeChar.id]} abilityThumbUrl={abilityThumbnails[activeChar.abilityId]} bestTime={bestTime}
+            hasReplay={hud.hasReplay} onRace={() => handleStartOffline()} onMaps={() => setMapModalOpen(true)}
+            onGarage={handleOpenGarage} onLobby={handleOpenLobby} onReplay={() => engineRef.current?.startReplay('title')}
+            onTutorial={handleOpenTutorial} />}
 
-      {/* PIT GARAGE — Live 3D Kart Customization */}
-      {hud.mode === 'garage' && (
-        <GarageOverlay
-          customization={customization}
-          kartThumbnails={kartThumbnails}
-          onChange={handleCustomizationChange}
-          onBack={handleBackToTitle}
-          onRaceOffline={() => handleStartOffline()}
-          onOpenMultiplayer={handleOpenLobby}
-        />
-      )}
+          {/* PIT GARAGE — Live 3D Kart Customization */}
+          {hud.mode === 'garage' && (
+            <GarageOverlay
+              customization={customization}
+              kartThumbnails={kartThumbnails}
+              abilityThumbnails={abilityThumbnails}
+              onChange={handleCustomizationChange}
+              onBack={handleBackToTitle}
+              onRaceOffline={() => handleStartOffline()}
+              onOpenMultiplayer={handleOpenLobby}
+            />
+          )}
 
-      {/* MULTIPLAYER LOBBY — Real WebSocket Rooms */}
-      {hud.mode === 'lobby' && (
-        <LobbyOverlay
-          course={roomSnap ? roomSnap.mapId : lobbyCourse}
-          onCourseChange={map => {
-            if (roomSnap) mpRef.current?.setRoomCourse(map);
-            else setLobbyCourse(map);
-            if (map) engineRef.current?.setMap(map, true);
-          }}
-          connected={mpConnected}
-          driverName={driverName}
-          onNameChange={(n) => {
-            setDriverName(n);
-            engineRef.current?.setDriverName(n);
-          }}
-          snapshot={roomSnap}
-          localPlayerId={mpPlayerId}
-          error={mpError}
-          onCreateRoom={() => mpRef.current?.createRoom(driverName, customization, lobbyCourse)}
-          onJoinRoom={(code) => mpRef.current?.joinRoom(code, driverName, customization)}
-          onLeaveRoom={() => mpRef.current?.leaveRoom()}
-          onStartRace={() => mpRef.current?.startRace()}
-          onBack={handleBackToTitle}
-          onOpenGarage={handleOpenGarage}
-        />
-      )}
+          {/* MULTIPLAYER LOBBY — Real WebSocket Rooms */}
+          {hud.mode === 'lobby' && (
+            <LobbyOverlay
+              course={roomSnap ? roomSnap.mapId : lobbyCourse}
+              mapThumbnails={mapThumbnails}
+              onCourseChange={map => {
+                if (roomSnap) mpRef.current?.setRoomCourse(map);
+                else setLobbyCourse(map);
+                if (map) engineRef.current?.setMap(map, true);
+              }}
+              connected={mpConnected}
+              driverName={driverName}
+              onNameChange={(n) => {
+                setDriverName(n);
+                engineRef.current?.setDriverName(n);
+              }}
+              snapshot={roomSnap}
+              localPlayerId={mpPlayerId}
+              error={mpError}
+              onCreateRoom={() => mpRef.current?.createRoom(driverName, customization, lobbyCourse)}
+              onJoinRoom={(code) => mpRef.current?.joinRoom(code, driverName, customization)}
+              onLeaveRoom={() => mpRef.current?.leaveRoom()}
+              onStartRace={() => mpRef.current?.startRace()}
+              onBack={handleBackToTitle}
+              onOpenGarage={handleOpenGarage}
+            />
+          )}
 
-      {hud.mode === 'intro' && (
-        <div className="grid-intro" role="status">
-          {featured && <div className="grid-intro-name" style={{ borderColor: getCharacter(featured.characterId).accentColor }}>
-            <span>GRID {String(hud.gridIndex + 1).padStart(2, '0')} {featured.isPlayer && ' / YOU'}</span>
-            <strong>{featured.name}</strong>
-          </div>}
-        </div>
-      )}
+          {hud.mode === 'intro' && (
+            <div className="grid-intro" role="status">
+              {featured && <div className="grid-intro-name" style={{ borderColor: getCharacter(featured.characterId).accentColor }}>
+                <span>GRID {String(hud.gridIndex + 1).padStart(2, '0')} {featured.isPlayer && ' / YOU'}</span>
+                <strong>{featured.name}</strong>
+              </div>}
+            </div>
+          )}
 
-      {/* ACTIVE RACE HUD */}
-      {(hud.mode === 'playing' || hud.mode === 'countdown') && (
-        <RaceHud
-          hud={hud}
-          characterId={customization.characterId}
-          onToggleMute={() => engineRef.current?.toggleMute()}
-          onCycleCamera={() => engineRef.current?.cycleCamera()}
-          onPause={() => {
-            engineRef.current?.pause();
-            syncBodyState('paused');
-          }}
-          onRestart={() => handleStartOffline()}
-          onTriggerAbility={() => engineRef.current?.triggerPlayerAbility()}
-          onTriggerWeapon={() => engineRef.current?.triggerPlayerWeapon()}
-        />
-      )}
+          {/* ACTIVE RACE HUD */}
+          {(hud.mode === 'playing' || hud.mode === 'countdown') && (
+            <RaceHud
+              hud={hud}
+              characterId={customization.characterId}
+              weaponThumbnails={weaponThumbnails}
+              abilityThumbnails={abilityThumbnails}
+              onToggleMute={() => engineRef.current?.toggleMute()}
+              onCycleCamera={() => engineRef.current?.cycleCamera()}
+              onPause={() => {
+                engineRef.current?.pause();
+                syncBodyState('paused');
+              }}
+              onRestart={() => handleStartOffline()}
+              onTriggerAbility={() => engineRef.current?.triggerPlayerAbility()}
+              onTriggerWeapon={() => engineRef.current?.triggerPlayerWeapon()}
+              onTutorialSkipDrill={handleTutorialSkipDrill}
+              onTutorialExitToMenu={handleTutorialExitToMenu}
+              onTutorialStartRealRace={handleTutorialStartRealRace}
+            />
+          )}
 
-      {/* CINEMATIC REPLAY VIEWER (Need for Speed / Forza Horizon style) */}
-      {hud.mode === 'replay' && (
-        <ReplayOverlay
-          hud={hud}
-          onTogglePlay={() => engineRef.current?.setReplayPlaying(!hud.replayPlaying)}
-          onToggleMute={() => engineRef.current?.toggleMute()}
-          onSeek={(t) => engineRef.current?.seekReplay(t)}
-          onSpeedChange={(sp) => engineRef.current?.setReplaySpeed(sp)}
-          onCameraChange={(cam) => engineRef.current?.setReplayCamera(cam)}
-          onFocusChange={(idx) => engineRef.current?.setReplayFocus(idx)}
-          onSelectMissile={(eventId) => engineRef.current?.focusReplayMissile(eventId)}
-          onExit={() => engineRef.current?.stopReplay()}
-        />
-      )}
+          {/* CINEMATIC REPLAY VIEWER (Need for Speed / Forza Horizon style) */}
+          {hud.mode === 'replay' && (
+            <ReplayOverlay
+              hud={hud}
+              onTogglePlay={() => engineRef.current?.setReplayPlaying(!hud.replayPlaying)}
+              onToggleMute={() => engineRef.current?.toggleMute()}
+              onSeek={(t) => engineRef.current?.seekReplay(t)}
+              onSpeedChange={(sp) => engineRef.current?.setReplaySpeed(sp)}
+              onCameraChange={(cam) => engineRef.current?.setReplayCamera(cam)}
+              onFocusChange={(idx) => engineRef.current?.setReplayFocus(idx)}
+              onSelectMissile={(eventId) => engineRef.current?.focusReplayMissile(eventId)}
+              onExit={() => engineRef.current?.stopReplay()}
+            />
+          )}
 
-      {hud.mode === 'paused' && <PauseMenu hud={hud}
-        onResume={() => { engineRef.current?.resume(); syncBodyState('playing'); }}
-        onRestart={() => handleStartOffline()} onReplay={() => engineRef.current?.startReplay('title')}
-        onGarage={handleOpenGarage} onTitle={() => { if (roomSnap) mpRef.current?.leaveRoom(); handleBackToTitle(); }}
-        onComfort={(setting, value) => engineRef.current?.setComfort(setting, value)}
-        onFocusQuality={(tier) => engineRef.current?.setFocusQuality(tier)}
-        onToggleVoices={(value) => engineRef.current?.setVoicesEnabled(value)}
-        onToggleBgm={(value) => engineRef.current?.setBgmEnabled(value)} />}
+          {hud.mode === 'paused' && <PauseMenu hud={hud}
+            onResume={() => { engineRef.current?.resume(); syncBodyState('playing'); }}
+            onRestart={() => (hud.tutorial?.active ? handleOpenTutorial() : handleStartOffline())}
+            onReplay={() => engineRef.current?.startReplay('title')}
+            onGarage={handleOpenGarage} onTitle={() => { if (roomSnap) mpRef.current?.leaveRoom(); handleBackToTitle(); }}
+            onComfort={(setting, value) => engineRef.current?.setComfort(setting, value)}
+            onFocusQuality={(tier) => engineRef.current?.setFocusQuality(tier)}
+            onToggleVoices={(value) => engineRef.current?.setVoicesEnabled(value)}
+            onToggleBgm={(value) => engineRef.current?.setBgmEnabled(value)} />}
 
-      {hud.mode === 'gameover' && <ResultsMenu hud={hud} bestTime={bestTime} newRecord={newRecord}
-        onRaceAgain={() => handleStartOffline()} onReplay={() => engineRef.current?.startReplay('gameover')}
-        onGarage={handleOpenGarage} onTitle={() => { if (roomSnap) mpRef.current?.leaveRoom(); handleBackToTitle(); }}
-        onLobby={() => { mpRef.current?.rematch(); engineRef.current?.setMode('lobby'); syncBodyState('lobby'); }} />}
+          {hud.mode === 'gameover' && <ResultsMenu hud={hud} bestTime={bestTime} newRecord={newRecord}
+            kartThumbnails={kartThumbnails} mapThumbnails={mapThumbnails} abilityThumbnails={abilityThumbnails}
+            onRaceAgain={() => handleStartOffline()} onReplay={() => engineRef.current?.startReplay('gameover')}
+            onGarage={handleOpenGarage} onTitle={() => { if (roomSnap) mpRef.current?.leaveRoom(); handleBackToTitle(); }}
+            onLobby={() => { mpRef.current?.rematch(); engineRef.current?.setMode('lobby'); syncBodyState('lobby'); }} />}
 
-      {/* TRACK SELECTOR MODAL (Offline map selection) */}
-      {mapModalOpen && (
-        <MapSelectorModal
-          selectedMapId={selectedMap}
-          onSelect={handleSelectMap}
-          onSelectAndRace={(m) => handleStartOffline(m)}
-          onClose={() => setMapModalOpen(false)}
-        />
+          {/* TRACK SELECTOR MODAL (Offline map selection) */}
+          {mapModalOpen && (
+            <MapSelectorModal
+              selectedMapId={selectedMap}
+              mapThumbnails={mapThumbnails}
+              onSelect={handleSelectMap}
+              onSelectAndRace={(m) => handleStartOffline(m)}
+              onClose={() => setMapModalOpen(false)}
+            />
+          )}
+        </>
       )}
     </div>
   );

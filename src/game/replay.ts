@@ -1,7 +1,8 @@
 import type { AbilityId, CharacterId, KartCustomization, WeaponId } from './catalog';
 import type { ImpactKind } from './crash';
 import { isGestureEvent, type GestureEvent } from './gestures';
-import type { MapId } from './maps';
+import { isValidMapId, type MapId } from './maps';
+import { PROJECTILE_LIMIT } from './trackMath';
 import type { RacerEntity } from './physics';
 import type { SpeechCategory } from './voices';
 
@@ -143,6 +144,8 @@ export interface ReplayData {
   recordedAt: number;
   duration: number;
   mapId?: MapId;
+  edition?: number;
+  courseRevision?: number;
   racersMeta: ReplayRacerMeta[];
   frames: ReplayFrame[];
   events: ReplayEvent[];
@@ -214,9 +217,11 @@ export class ReplayRecorder {
   private voices: ReplayVoiceEvent[] = [];
   private lastSampleT = -1;
   private active = false;
+  private edition = 0;
   private mapId: MapId = 'pinecrest';
 
-  public start(racers: RacerEntity[], mapId: MapId = 'pinecrest'): void {
+  public start(racers: RacerEntity[], mapId: MapId = 'pinecrest', edition = 0): void {
+    this.edition = edition;
     this.mapId = mapId;
     this.racersMeta = racers.map((r) => ({
       id: r.id,
@@ -288,6 +293,8 @@ export class ReplayRecorder {
       recordedAt: Date.now(),
       duration: round(duration, 1000),
       mapId: this.mapId,
+      edition: this.edition,
+      courseRevision: 1,
       racersMeta: this.racersMeta,
       frames: this.frames,
       events: this.events,
@@ -432,7 +439,7 @@ export function computeActiveReplayEntities(
         t1 * 68 +
         t2 * 54 +
         t3 * cruiseSpeed;
-      if (s >= 4380) continue;
+      if (s >= PROJECTILE_LIMIT) continue;
       active.push({
         kind: 'rocket',
         eventId: ev.eventId,
@@ -450,7 +457,7 @@ export function computeActiveReplayEntities(
       const sawId = ev.eventId.endsWith('-saw') ? ev.eventId : `${ev.eventId}-saw`;
       if (elapsed >= 4.5 || terminatedIds.has(sawId) || terminatedIds.has(ev.eventId)) continue;
       const s = ev.s + 84 * elapsed;
-      if (s >= 4380) continue;
+      if (s >= PROJECTILE_LIMIT) continue;
       active.push({
         kind: 'sawblade',
         eventId: sawId,
@@ -600,6 +607,9 @@ export function loadReplayFromStorage(): ReplayData | null {
     const parsed = JSON.parse(raw) as ReplayData;
     if (!parsed || !Array.isArray(parsed.frames) || parsed.frames.length < 2) return null;
     if (!Array.isArray(parsed.racersMeta) || parsed.racersMeta.length === 0) return null;
+    if (parsed.mapId !== undefined && !isValidMapId(parsed.mapId)) return null;
+    if (parsed.courseRevision !== undefined && parsed.courseRevision !== 1) return null;
+    if (!Number.isInteger(parsed.edition)) parsed.edition = 0;
     parsed.gestures = Array.isArray(parsed.gestures) ? parsed.gestures.filter(isGestureEvent).slice(0, 256) : [];
     parsed.voices = Array.isArray(parsed.voices) ? parsed.voices.slice(0, REPLAY_MAX_VOICES) : [];
     return parsed;

@@ -20,7 +20,7 @@ import type { TrackObstacleDef } from './maps';
 export interface CrateMeshHandle {
   index: number;
   group: THREE.Group;
-  core: THREE.Mesh;
+  core: THREE.Object3D;
   beacon: THREE.Mesh;
   groundMarkers: THREE.Object3D[];
   respawnAt: number;
@@ -50,13 +50,14 @@ export interface WorldBiomeLighting {
 }
 
 export interface WorldHandles {
+  celebrate?: (seconds: number, reduced: boolean, tier: import('./inFocusShader').FocusQualityTier, eye: THREE.Vector3, audible: boolean) => THREE.Vector3 | undefined;
   root: THREE.Group;
   crates: CrateMeshHandle[];
   boostPadMaterials: THREE.MeshStandardMaterial[];
   skySunDir: THREE.Vector3;
   clouds: THREE.Sprite[];
   obstacles?: ObstacleMeshHandle[];
-  lavaMats?: THREE.MeshStandardMaterial[];
+  updateCaldera?: (time: number, reduced: boolean, tier: import('./inFocusShader').FocusQualityTier, eye: THREE.Vector3) => void;
   neonMats?: THREE.MeshBasicMaterial[];
   lighting?: WorldBiomeLighting;
   sceneryLods?: SceneryLodHandle[];
@@ -916,54 +917,104 @@ export function buildSharedBoostPadsAndCrates(
   });
 
   const crates: CrateMeshHandle[] = [];
-  const crateFrameGeo = track(new RoundedBoxGeometry(1.46, 1.46, 1.46, 2, 0.1));
+  const crateFrameGeo = track(new RoundedBoxGeometry(1.36, 1.36, 1.36, 2, 0.14));
   const crateFrameMat = track(
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
       map: textures.cratePanelMap,
-      bumpMap: textures.cratePanelMap,
-      bumpScale: 0.045,
       emissiveMap: textures.cratePanelMap,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.18,
-      metalness: 0.65,
-      roughness: 0.5,
+      emissive: new THREE.Color(accentHex),
+      emissiveIntensity: 0.34,
+      transparent: true,
+      opacity: 0.48,
+      metalness: 0.2,
+      roughness: 0.08,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      depthWrite: false,
+      side: THREE.DoubleSide,
     }),
   );
   const crateCornerMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x1a2029,
+      color: 0x161c24,
       map: textures.brushedMetalMap,
       normalMap: textures.metalNormal,
       roughnessMap: textures.metalRough,
-      metalness: 0.88,
-      roughness: 0.28,
+      metalness: 0.9,
+      roughness: 0.24,
     }),
   );
-  const lidGasket = track(new RoundedBoxGeometry(1.48, 0.036, 1.48, 2, 0.014));
-  const latchGeo = track(new RoundedBoxGeometry(0.14, 0.21, 0.065, 2, 0.018));
-  const latchMat = track(new THREE.MeshStandardMaterial({
-    color: 0xb6d9ca, map: textures.brushedMetalMap, normalMap: textures.metalNormal,
-    roughnessMap: textures.metalRough, metalness: 0.62, roughness: 0.62,
-  }));
-  const railHGeo = track(new THREE.BoxGeometry(1.58, 0.14, 0.14));
-  const railVGeo = track(new THREE.BoxGeometry(0.14, 1.56, 0.14));
-  const railZGeo = track(new THREE.BoxGeometry(0.14, 0.14, 1.58));
-  const gyroRingGeo = track(new THREE.TorusGeometry(1.08, 0.022, 8, 28));
+  const cornerNodeGeo = track(new THREE.OctahedronGeometry(0.115, 0));
+  const cornerNodeMat = track(
+    new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 1.35,
+      metalness: 0.3,
+      roughness: 0.18,
+    }),
+  );
+  const crystalOuterGeo = track(new THREE.OctahedronGeometry(0.46, 0));
+  const crystalOuterMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 1.45,
+      metalness: 0.22,
+      roughness: 0.08,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.92,
+    }),
+  );
+  const crystalInnerGeo = track(new THREE.OctahedronGeometry(0.24, 0));
+  const crystalInnerMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfffbeb,
+    }),
+  );
+  const lidGasket = track(new RoundedBoxGeometry(1.4, 0.04, 1.4, 2, 0.015));
+  const latchGeo = track(new RoundedBoxGeometry(0.14, 0.2, 0.06, 2, 0.018));
+  const latchMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xdbeafe,
+      map: textures.brushedMetalMap,
+      normalMap: textures.metalNormal,
+      roughnessMap: textures.metalRough,
+      metalness: 0.72,
+      roughness: 0.32,
+    }),
+  );
+  const railHGeo = track(new THREE.BoxGeometry(1.44, 0.095, 0.095));
+  const railVGeo = track(new THREE.BoxGeometry(0.095, 1.42, 0.095));
+  const railZGeo = track(new THREE.BoxGeometry(0.095, 0.095, 1.44));
+  const gyroRingGeo = track(new THREE.TorusGeometry(0.98, 0.03, 10, 32));
   const gyroRingMat = track(
     new THREE.MeshBasicMaterial({
       color: ringHex,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.76,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const groundPadGeo = track(new THREE.RingGeometry(0.95, 1.25, 28));
+  const gyroOuterGeo = track(new THREE.TorusGeometry(1.12, 0.022, 8, 32));
+  const gyroOuterMat = track(
+    new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const groundPadGeo = track(new THREE.RingGeometry(1.0, 1.32, 8));
   const groundPadMat = track(
     new THREE.MeshBasicMaterial({
       color: accentHex,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.48,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -972,23 +1023,37 @@ export function buildSharedBoostPadsAndCrates(
       polygonOffsetUnits: -2,
     }),
   );
-  const beaconGeo = track(new THREE.CylinderGeometry(0.16, 0.56, 3.6, 10, 1, true));
+  const innerPadGeo = track(new THREE.RingGeometry(0.45, 0.74, 24));
+  const innerPadMat = track(
+    new THREE.MeshBasicMaterial({
+      color: ringHex,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  const beaconGeo = track(new THREE.CylinderGeometry(0.18, 0.62, 4.2, 12, 1, true));
   const beaconMat = track(
     new THREE.MeshBasicMaterial({
       color: accentHex,
       transparent: true,
-      opacity: 0.055,
+      opacity: 0.13,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const crateShadowGeo = track(new THREE.PlaneGeometry(2.35, 2.35));
+  const crateShadowGeo = track(new THREE.PlaneGeometry(2.4, 2.4));
   const crateShadowMat = track(
     new THREE.MeshBasicMaterial({
       map: textures.contactShadowMap,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.76,
       depthWrite: false,
     }),
   );
@@ -997,45 +1062,62 @@ export function buildSharedBoostPadsAndCrates(
     const sp = sampleTrack(def.s);
     const groundPos = roadToWorld(def.s, def.lat, 0.04);
     const group = new THREE.Group();
-    group.position.set(groundPos.x, groundPos.y + 1.05, groundPos.z);
+    group.position.set(groundPos.x, groundPos.y + 1.15, groundPos.z);
     group.userData.pickup = true;
+
+    // Inner glowing crystal + dual orthogonal gyro rings suspended inside the glass containment cube
+    const core = new THREE.Group();
+    const crystalOuter = new THREE.Mesh(crystalOuterGeo, crystalOuterMat);
+    const crystalInner = new THREE.Mesh(crystalInnerGeo, crystalInnerMat);
+    core.add(crystalOuter, crystalInner);
+    const gyroPrimary = new THREE.Mesh(gyroRingGeo, gyroRingMat);
+    gyroPrimary.rotation.set(Math.PI * 0.35, 0.2, 0);
+    const gyroSecondary = new THREE.Mesh(gyroOuterGeo, gyroOuterMat);
+    gyroSecondary.rotation.set(-Math.PI * 0.3, 0, Math.PI * 0.25);
+    core.add(gyroPrimary, gyroSecondary);
+    group.add(core);
+
+    // Translucent beveled glass containment shell
     const shell = new THREE.Mesh(crateFrameGeo, crateFrameMat);
-    shell.castShadow = true;
+    shell.renderOrder = 2;
     group.add(shell);
+
     const gasket = new THREE.Mesh(lidGasket, crateCornerMat);
-    gasket.position.y = 0.42;
+    gasket.position.y = 0.4;
     group.add(gasket);
     for (const side of [-1, 1]) {
       const latch = new THREE.Mesh(latchGeo, latchMat);
-      latch.position.set(side * 0.43, 0.42, 0.75);
+      latch.position.set(side * 0.4, 0.4, 0.7);
       group.add(latch);
     }
-    for (const sy of [-0.72, 0.72]) {
-      for (const sz of [-0.72, 0.72]) {
+    for (const sy of [-0.68, 0.68]) {
+      for (const sz of [-0.68, 0.68]) {
         const barH = new THREE.Mesh(railHGeo, crateCornerMat);
         barH.position.set(0, sy, sz);
         group.add(barH);
       }
-      for (const sx of [-0.72, 0.72]) {
+      for (const sx of [-0.68, 0.68]) {
         const barZ = new THREE.Mesh(railZGeo, crateCornerMat);
         barZ.position.set(sx, sy, 0);
         group.add(barZ);
       }
     }
-    for (const sx of [-0.72, 0.72]) {
-      for (const sz of [-0.72, 0.72]) {
+    for (const sx of [-0.68, 0.68]) {
+      for (const sz of [-0.68, 0.68]) {
         const barV = new THREE.Mesh(railVGeo, crateCornerMat);
         barV.position.set(sx, 0, sz);
         group.add(barV);
+        for (const sy of [-0.68, 0.68]) {
+          const node = new THREE.Mesh(cornerNodeGeo, cornerNodeMat);
+          node.position.set(sx, sy, sz);
+          group.add(node);
+        }
       }
     }
-    const core = new THREE.Mesh(gyroRingGeo, gyroRingMat);
-    core.rotation.x = Math.PI * 0.35;
-    group.add(core);
     root.add(group);
 
     const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-    beacon.position.set(groundPos.x, groundPos.y + 1.8, groundPos.z);
+    beacon.position.set(groundPos.x, groundPos.y + 2.1, groundPos.z);
     root.add(beacon);
 
     const padBasis = new THREE.Matrix4().makeBasis(
@@ -1044,10 +1126,16 @@ export function buildSharedBoostPadsAndCrates(
       new THREE.Vector3(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
     );
     const padRing = new THREE.Mesh(groundPadGeo, groundPadMat);
-    padRing.position.set(groundPos.x, groundPos.y + 0.045, groundPos.z);
+    padRing.position.set(groundPos.x, groundPos.y + 0.048, groundPos.z);
     padRing.quaternion.setFromRotationMatrix(padBasis);
     padRing.rotateX(-Math.PI / 2);
     root.add(padRing);
+
+    const innerPad = new THREE.Mesh(innerPadGeo, innerPadMat);
+    innerPad.position.set(groundPos.x, groundPos.y + 0.052, groundPos.z);
+    innerPad.quaternion.setFromRotationMatrix(padBasis);
+    innerPad.rotateX(-Math.PI / 2);
+    root.add(innerPad);
 
     const sh = new THREE.Mesh(crateShadowGeo, crateShadowMat);
     sh.position.set(groundPos.x, groundPos.y + 0.025, groundPos.z);
@@ -1060,9 +1148,9 @@ export function buildSharedBoostPadsAndCrates(
       group,
       core,
       beacon,
-      groundMarkers: [padRing, sh],
+      groundMarkers: [padRing, innerPad, sh],
       respawnAt: 0,
-      baseY: groundPos.y + 1.05,
+      baseY: groundPos.y + 1.15,
     });
   });
 

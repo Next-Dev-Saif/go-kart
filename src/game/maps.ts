@@ -1,8 +1,8 @@
-import { WALL_HALF_WIDTH } from './trackMath';
+import { HORIZON_DISTANCE, WALL_HALF_WIDTH } from './trackMath';
 
-export type MapId = 'pinecrest' | 'cyberpunk' | 'volcano' | 'ice' | 'air' | 'desert';
+export type MapId = 'pinecrest' | 'cyberpunk' | 'volcano' | 'ice' | 'air' | 'desert' | 'horizon';
 
-export const MAP_IDS: readonly MapId[] = ['pinecrest', 'cyberpunk', 'volcano', 'ice', 'air', 'desert'];
+export const MAP_IDS: readonly MapId[] = ['pinecrest', 'cyberpunk', 'volcano', 'ice', 'air', 'desert', 'horizon'];
 
 export type TrackObstacleKind =
   | 'laserGate'
@@ -34,6 +34,7 @@ export interface TrackObstacleDef {
 
 export interface MapDef {
   id: MapId;
+  airborne?: boolean;
   name: string;
   subtitle: string;
   lengthLabel: string;
@@ -78,7 +79,7 @@ export const MAPS: Record<MapId, MapDef> = {
   volcano: {
     id: 'volcano',
     name: 'Obsidian Caldera',
-    subtitle: 'Rough Basalt & Lava',
+    subtitle: 'Erupting peaks & rivers of lava',
     lengthLabel: '4.4 KM',
     accentHex: '#f97316',
     badgeText: 'VOLCANO',
@@ -103,6 +104,7 @@ export const MAPS: Record<MapId, MapDef> = {
   },
   air: {
     id: 'air',
+    airborne: true,
     name: 'Stratosphere Skyway',
     subtitle: 'Balloon-Suspended Cloud Highway',
     lengthLabel: '4.4 KM',
@@ -112,6 +114,20 @@ export const MAPS: Record<MapId, MapDef> = {
     hazardSummary: 'Hovering flight karts, storm tether mines & sky vortices',
     skyTopHex: '#1d4ed8',
     skyHorizonHex: '#e0f2fe',
+    difficulty: 'Aerial',
+  },
+  horizon: {
+    id: 'horizon',
+    airborne: true,
+    name: 'Midnight Horizon',
+    subtitle: 'New Year flight · Dec 26 – Jan 7 UTC',
+    lengthLabel: (HORIZON_DISTANCE / 1000).toFixed(1) + ' KM',
+    accentHex: '#ffd381',
+    badgeText: 'NEW YEAR',
+    bannerUrl: '/map_horizon_banner.svg',
+    hazardSummary: 'Fly through sky mines and gust rings toward the midnight fireworks',
+    skyTopHex: '#080f30',
+    skyHorizonHex: '#e99071',
     difficulty: 'Aerial',
   },
   desert: {
@@ -129,21 +145,39 @@ export const MAPS: Record<MapId, MapDef> = {
   },
 };
 
-export const MAP_LIST: readonly MapDef[] = MAP_IDS.map((id) => MAPS[id]);
+/** Annual UTC window, December 26 through January 7 inclusive. */
+export function newYearEdition(now = Date.now()): number {
+  const date = new Date(now);
+  const year = date.getUTCFullYear();
+  if (date.getUTCMonth() === 11 && date.getUTCDate() >= 26) return year + 1;
+  if (date.getUTCMonth() === 0 && date.getUTCDate() <= 7) return year;
+  return 0;
+}
+
+export function trackBadge(map: MapDef, edition = newYearEdition()): string {
+  return map.id === 'horizon' && edition ? `NEW YEAR ${edition}` : map.badgeText;
+}
+
+export function availableMaps(edition = newYearEdition()): MapDef[] {
+  const permanent = STANDARD_MAPS.map(id => MAPS[id]);
+  return edition ? [MAPS.horizon, ...permanent] : permanent;
+}
+
+const STANDARD_MAPS = MAP_IDS.filter(id => id !== 'horizon');
 
 export function isValidMapId(value: unknown): value is MapId {
   return typeof value === 'string' && (MAP_IDS as readonly string[]).includes(value);
 }
 
 export function pickRandomMapId(rng: () => number = Math.random): MapId {
-  const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * MAP_IDS.length);
-  return MAP_IDS[idx];
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * STANDARD_MAPS.length);
+  return STANDARD_MAPS[idx];
 }
 
 export function loadSelectedMap(): MapId {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(MAP_STORAGE_KEY) : null;
-    if (isValidMapId(raw)) return raw;
+    if (isValidMapId(raw) && (raw !== 'horizon' || newYearEdition())) return raw;
   } catch {
     // ignore storage errors
   }
@@ -264,6 +298,12 @@ const DESERT_OBSTACLES: readonly TrackObstacleDef[] = [
   { id: 'ds-18', kind: 'duneBoulder', s: 4240, baseLat: -2.8, radius: 1.5 },
 ];
 
+const HORIZON_OBSTACLES: readonly TrackObstacleDef[] = [
+  ...AIR_OBSTACLES,
+  { id: 'hz-19', kind: 'gustRing', s: 4430, baseLat: 2.6, radius: 1.6 },
+  { id: 'hz-20', kind: 'skyMine', s: 4630, baseLat: 0, radius: 1.45, sweepAmp: 3.4, sweepSpeed: 1.4 },
+];
+
 export function getMapObstacles(mapId: MapId): readonly TrackObstacleDef[] {
   switch (mapId) {
     case 'cyberpunk':
@@ -272,6 +312,8 @@ export function getMapObstacles(mapId: MapId): readonly TrackObstacleDef[] {
       return VOLCANO_OBSTACLES;
     case 'ice':
       return ICE_OBSTACLES;
+    case 'horizon':
+      return HORIZON_OBSTACLES;
     case 'air':
       return AIR_OBSTACLES;
     case 'desert':

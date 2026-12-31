@@ -1,17 +1,20 @@
+import type { CSSProperties } from 'react';
 import { ArrowUpRight, Check } from 'lucide-react';
-import { MAP_LIST, type MapId } from '../game/maps';
+import { availableMaps, trackBadge, type MapId } from '../game/maps';
 import { Modal } from './core/Modal';
 
 interface MapSelectorModalProps {
   selectedMapId: MapId;
+  mapThumbnails?: Record<string, string>;
   onSelect: (mapId: MapId) => void;
   onSelectAndRace: (mapId: MapId) => void;
   onClose: () => void;
 }
 
-/** Minimalist track selector modal with visual course cards and direct race launch. */
+/** Track selector modal with authentic 3D WebGL course renders and alpha-black scrims. */
 export function MapSelectorModal({
   selectedMapId,
+  mapThumbnails = {},
   onSelect,
   onSelectAndRace,
   onClose,
@@ -19,8 +22,14 @@ export function MapSelectorModal({
   return (
     <Modal title="Select Track" eyebrow="COURSES" onClose={onClose} wide>
       <div className="track-archive">
-        {MAP_LIST.map((map) => (
-          <article key={map.id} className={`track-entry ${selectedMapId === map.id ? 'is-selected' : ''}`}>
+        {availableMaps().map((map, idx) => (
+          <article
+            key={map.id}
+            className={`track-entry ${selectedMapId === map.id ? 'is-selected' : ''}`}
+            style={{ '--stagger': idx } as CSSProperties}
+          >
+            <img src={mapThumbnails[map.id] ?? map.bannerUrl} alt="" className="card-bg-media" width={480} height={270} draggable={false} />
+            <span className="card-bg-scrim" aria-hidden="true" />
             <button
               type="button"
               className="track-select"
@@ -28,9 +37,8 @@ export function MapSelectorModal({
               onClick={() => onSelect(map.id)}
             >
               <div className="track-entry-image">
-                <img src={map.bannerUrl} alt="" width={400} height={132} draggable={false} />
                 <span className="lobby-course-badge" style={{ borderColor: map.accentHex }}>
-                  {map.badgeText}
+                  {trackBadge(map)}
                 </span>
                 {selectedMapId === map.id && (
                   <span className="track-checked" aria-hidden="true">

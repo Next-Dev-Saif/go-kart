@@ -12,13 +12,13 @@ import {
 import { FINISH_S, START_S, TRACK_TOTAL_LENGTH, WALL_HALF_WIDTH } from './trackMath';
 
 describe('Multi-map catalog & obstacles', () => {
-  it('defines all six maps with identical 4.4km course length label', () => {
-    assert.deepEqual(MAP_IDS, ['pinecrest', 'cyberpunk', 'volcano', 'ice', 'air', 'desert']);
+  it('defines all seven maps with course distances', () => {
+    assert.deepEqual(MAP_IDS, ['pinecrest', 'cyberpunk', 'volcano', 'ice', 'air', 'desert', 'horizon']);
     assert.ok(FINISH_S - START_S > 4000 && TRACK_TOTAL_LENGTH > 4300);
     for (const id of MAP_IDS) {
       const m = MAPS[id];
       assert.equal(m.id, id);
-      assert.equal(m.lengthLabel, '4.4 KM');
+      if (id !== 'horizon') assert.equal(m.lengthLabel, '4.4 KM');
       assert.ok(m.name.length > 0);
       assert.ok(m.bannerUrl.startsWith('/src/assets/images/') || m.bannerUrl.startsWith('/map_'));
     }

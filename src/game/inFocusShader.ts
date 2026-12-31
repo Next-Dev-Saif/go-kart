@@ -207,6 +207,7 @@ float focus_triplanarFbm(vec3 p, vec3 nAbs) {
 }
 
 vec3 focus_triplanarGrad(vec3 p, vec3 nAbs, float scale, float eps) {
+  if (uFocusFx < 0.5) return vec3(0.0);
   float center = focus_triplanarFbm(p * scale, nAbs);
   float gx = focus_triplanarFbm((p + vec3(eps, 0.0, 0.0)) * scale, nAbs) - center;
   float gy = focus_triplanarFbm((p + vec3(0.0, eps, 0.0)) * scale, nAbs) - center;

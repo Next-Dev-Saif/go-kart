@@ -24,6 +24,7 @@ export interface RoomSnapshot {
   countdownRemaining: number;
   raceStartAt: number | null;
   mapId?: MapId;
+  edition?: number;
 }
 
 export interface RacerSyncState {
@@ -94,6 +95,7 @@ export interface ServerRoom {
   countdownRemaining: number;
   raceStartAt: number | null;
   mapId?: MapId;
+  edition?: number;
   processedEvents: Set<string>;
 }
 
@@ -215,6 +217,7 @@ export function toRoomSnapshot(room: ServerRoom): RoomSnapshot {
     countdownRemaining: room.countdownRemaining,
     raceStartAt: room.raceStartAt,
     mapId: room.mapId,
+    edition: room.edition,
     players: Array.from(room.players.values()).sort((a, b) => a.slotIndex - b.slotIndex),
   };
 }

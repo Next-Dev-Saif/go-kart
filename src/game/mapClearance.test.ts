@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { MAP_IDS } from './maps';
-import { getTerrainHeightAt, ROAD_HALF_WIDTH, TRACK_SAMPLES } from './trackMath';
+import { activateCourse, getTerrainHeightAt, ROAD_HALF_WIDTH, TRACK_SAMPLES } from './trackMath';
 import { buildWorldByMapId } from './themedWorlds';
 import type { ProceduralTexturePack } from './textures';
 
-for (const mapId of MAP_IDS) {
+for (const mapId of MAP_IDS.filter(id => id !== 'horizon')) {
   test(mapId + ' keeps the full course and runoff outside rendered mountains at both detail levels', () => {
     // No browser or image decoder required for geometry checks.
     const texture = new THREE.Texture();
@@ -57,6 +57,7 @@ for (const mapId of MAP_IDS) {
 }
 
 test('the valley remains open beyond the end of the runoff', () => {
+  activateCourse('pinecrest');
   const end = TRACK_SAMPLES.at(-1)!.pos;
   for (let dz = 0; dz <= 240; dz += 5) {
     for (let dx = -20; dx <= 20; dx += 2) {

@@ -1270,6 +1270,19 @@ export class GameAudio {
     this.playNoise('highpass', 2600, 5400, 1.8, 0.18, 0.05 * g, 0, t);
   }
 
+  /** A distant report with a low echo and a short scatter of crackle. */
+  public playFirework(position: SpatialVec3): void {
+    if (this.muted) return;
+    const out = this.createSpatialOutput(position, 460, false, .07, true);
+    if (!out) return;
+    const { target, gainScale } = out;
+    this.playNoise('lowpass', 780, 62, .75, .68, .46 * gainScale, 0, target);
+    this.playNoise('bandpass', 220, 76, 1.1, .86, .28 * gainScale, .14, target);
+    for (const delay of [.18, .26, .32, .46]) {
+      this.playNoise('highpass', 2800, 900, .8, .075, .04 * gainScale, delay, target);
+    }
+  }
+
   public playHit(): void {
     this.playImpact('rocket');
   }
