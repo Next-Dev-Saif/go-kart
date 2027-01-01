@@ -25,7 +25,7 @@ test('computeFocusLodDistances expands monotonically from Crisp to Ultra', () =>
   assert.ok(balanced.nearDist < balanced.midDist);
 });
 
-test('generateRoadsideSceneryPlacements creates trees and mountain cliffs clear of the road for all 4 maps', () => {
+test('generateRoadsideSceneryPlacements creates trees and mountain cliffs clear of the road for all maps on the shared ridge course', () => {
   for (const mapId of MAP_IDS) {
     const layout = generateRoadsideSceneryPlacements(mapId, 1337, 32);
     assert.ok(layout.trees.length >= 150, `${mapId} should generate at least 150 trees`);
@@ -70,7 +70,7 @@ test('applyInFocusMaterial foliage mode compiles wind-sway vertex and frosted fr
   pine.dispose();
 });
 
-test('generateCrowdAndBannerLayout places banners, across-road arches, and cheering crowds clear of road across all 4 maps', () => {
+test('generateCrowdAndBannerLayout places banners, across-road arches, and cheering crowds clear of road across all maps', () => {
   for (const mapId of MAP_IDS) {
     const layout = generateCrowdAndBannerLayout(mapId, 64);
     assert.ok(layout.banners.length >= 45, `${mapId} should place trackside banners along course`);

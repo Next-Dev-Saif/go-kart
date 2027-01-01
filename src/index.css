@@ -863,11 +863,6 @@ kbd {
   letter-spacing: 0.1em;
 }
 .boost-pill.is-standby { background: rgba(0, 0, 0, 0.82); border-color: var(--line); color: var(--dim); }
-.drift-readout { display: grid; gap: 5px; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: 0.1em; }
-.drift-readout-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.drift-readout-head strong { color: var(--accent); }
-.drift-readout-bar { height: 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
-.drift-readout-bar i { display: block; height: 100%; background: var(--accent-grad); transform-origin: left; }
 .speed-instrument.is-boosting .speed-telemetry-wing {
   border-color: var(--accent-mid);
   box-shadow: var(--panel-shadow), 0 0 22px rgba(255, 118, 26, 0.25);
@@ -2151,20 +2146,6 @@ kbd {
   border-color: rgba(152, 242, 199, 0.56);
   color: var(--good);
 }
-.mock-tutor-drift-bar {
-  display: inline-block;
-  width: 56px;
-  height: 6px;
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    var(--accent) 0%,
-    var(--accent-hot) var(--charge, 0%),
-    rgba(255, 255, 255, 0.12) var(--charge, 0%)
-  );
-  flex-shrink: 0;
-}
-
 .mock-tutor-complete-wrap {
   position: fixed;
   inset: 0;

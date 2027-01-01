@@ -55,6 +55,7 @@ export interface WorldHandles {
   crates: CrateMeshHandle[];
   boostPadMaterials: THREE.MeshStandardMaterial[];
   skySunDir: THREE.Vector3;
+  terrain?: THREE.PlaneGeometry;
   clouds: THREE.Sprite[];
   obstacles?: ObstacleMeshHandle[];
   updateCaldera?: (time: number, reduced: boolean, tier: import('./inFocusShader').FocusQualityTier, eye: THREE.Vector3) => void;
@@ -850,6 +851,7 @@ export function buildAlpineWorld(
 
   return {
     root,
+    terrain: terrainGeo,
     crates,
     boostPadMaterials,
     skySunDir,

@@ -10,6 +10,7 @@ import { buildHumanAnatomyBase } from './humanAnatomy';
 import { attachCharacterRaceGear } from './characterGear';
 
 export interface KartTextureMaps {
+  combatProps?: import('./combatProps').CombatProps;
   carbonMap: THREE.Texture | null;
   tireTreadMap: THREE.Texture | null;
   suitFabricMap: THREE.Texture | null;

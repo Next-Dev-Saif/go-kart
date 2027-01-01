@@ -1,3 +1,8 @@
+import { AttackRounds, aimRound, type Shot, type RoundKind } from './attackRounds';
+import { TACTICS } from './catalog';
+import { clearSalvoArc, decoyLane, inSight, type TacticEvent } from './tactics';
+import { TacticRunner } from './tacticRunner';
+import { BANK_TIME, CombatFlight, FLIGHT_COLOR, FLIGHT_LIFE, type FlightEvent } from './combatFlight';
 import { RaceEffects, racePixelRatio, speedBlur } from './raceEffects';
 import { electricArcStreaks, impactStreaks } from './combatVisuals';
 import { GridIntro } from './gridIntro';
@@ -37,7 +42,7 @@ import {
 } from './combatFeed';
 import { updateJets } from './jetPlume';
 import { updateKartWheels } from './kartMotion';
-import { loadRacingModels } from './racingAssets';
+import { upgradeBannerAtlasWithThumbnails } from './tracksideSigns';
 import { animateDriver } from './driverAnimation';
 import { DriverDirector } from './driverDirector';
 import { type GestureEvent } from './gestures';
@@ -50,6 +55,7 @@ import { buildKartRig, type KartRig } from './kartModel';
 import {
   activateCharacterAbility,
   applyHitToRacer,
+  applyDiscDrag,
   applyRocketFlip,
   computeRanks,
   createRacerEntity,
@@ -95,7 +101,6 @@ import {
 } from './studioThumbnails';
 import {
   createProceduralTextures,
-  upgradeBannerAtlasWithThumbnails,
   type ProceduralTexturePack,
 } from './textures';
 import { BOOST_PADS, FINISH_S, PROJECTILE_LIMIT, START_S, WALL_HALF_WIDTH, WEAPON_CRATES, roadToWorld, sampleTrack } from './trackMath';
@@ -118,6 +123,7 @@ export interface HudSnapshot {
   abilityCooldown: number;
   abilityMaxCooldown: number;
   abilityActiveLabel: string | null;
+  itemStatus?: string;
   abilityCue: AbilityCue | null;
   topSpeedKmh: number;
   hitsLanded: number;
@@ -136,7 +142,6 @@ export interface HudSnapshot {
     category: SpeechCategory;
     direction?: SpatialDirection;
   } | null;
-  driftCharge: number;
   boosting: boolean;
   cameraStyle: CameraStyle;
   isMultiplayer: boolean;
@@ -171,6 +176,8 @@ export interface HudSnapshot {
 }
 
 interface ActiveRocket {
+  committed?: number;
+  diverted?: boolean;
   eventId: string;
   ownerId: string;
   targetId: string | null;
@@ -184,7 +191,6 @@ interface ActiveRocket {
   speed: number;
   ttl: number;
   spinAngle: number;
-  flippedIds: Set<string>;
   mesh: THREE.Group;
   spinGroup: THREE.Group;
   flameGroup: THREE.Group;
@@ -381,6 +387,9 @@ export class GameEngine {
   private showcaseRig: KartRig | null = null;
 
   private rockets: ActiveRocket[] = [];
+  private rounds: AttackRounds;
+  private tactics: TacticRunner;
+  private flights = new Map<string, CombatFlight>();
   private oils: ActiveOil[] = [];
   private sawblades: ActiveSawblade[] = [];
   private mortars: ActiveMortar[] = [];
@@ -465,7 +474,7 @@ export class GameEngine {
     elapsed: number;
     duration: number;
   } | null = null;
-  private driftSmokeAccum = 0;
+  private cornerSmokeAccum = 0;
 
   private resizeObserver: ResizeObserver;
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -520,6 +529,7 @@ export class GameEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.rounds = new AttackRounds(this.scene, (id, kind) => this.rigs.get(id)?.heldWeaponMeshes[kind]);
     this.scene.background = new THREE.Color('#6b97bf');
     this.scene.fog = new THREE.FogExp2('#dccdb8', 0.00042);
 
@@ -570,8 +580,12 @@ export class GameEngine {
       };
     });
     // Register every download synchronously before the first completion callback.
-    void loadRacingModels(manager);
     this.textures = createProceduralTextures(this.renderer, manager);
+    this.tactics = new TacticRunner(this.scene, this.textures, {
+      send: event => this.publishTactic(event),
+      feedback: (event, owner, target, blocked) => this.tacticFeedback(event, owner, target, blocked),
+      warn: text => this.showBanner(text, 'warn', .9),
+    });
     this.world = buildWorldByMapId(this.currentMapId, this.textures, this.focusUniforms, this.focusQuality, this.edition);
     this.scene.add(this.world.root);
     this.applyWorldLighting();
@@ -702,7 +716,7 @@ export class GameEngine {
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
 
-    this.modelsReady = assets.then(async () => {
+    this.modelsReady = Promise.all([assets, this.textures.treeLibrary.prepare(this.currentMapId)]).then(async () => {
       // Give the splash a paint before constructing the skinned crew and weapon rigs.
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       if (this.destroyed) return;
@@ -997,6 +1011,9 @@ export class GameEngine {
     const focus = this.racers[this.replayFocusIndex] ?? this.racers[0];
     if (focus) {
       this.applyReplayPose(this.replayTime);
+      this.stepFlights(this.replayTime, true);
+      this.stepTactics(true);
+      this.stepRounds(true);
       this.syncRacerTransforms(0);
       this.replayTracksideS = focus.s + 66;
     }
@@ -1018,7 +1035,7 @@ export class GameEngine {
       r.headingOffset = f.headingOffset;
       r.bodyRoll = f.bodyRoll;
       r.bodyPitch = f.bodyPitch;
-      r.driftIntensity = f.driftIntensity;
+      r.cornerIntensity = f.driftIntensity;
       r.crash = f.crash ?? null;
       r.spinTimer = f.spinTimer;
       r.flipTimer = f.flipTimer;
@@ -1032,6 +1049,7 @@ export class GameEngine {
       r.gatlingTimer = f.gatlingTimer ?? 0;
       r.harpoonTimer = f.harpoonTimer ?? 0;
       r.heldWeapon = f.heldWeapon;
+      r.nitroReserve = f.nitroReserve ?? false;
       r.weaponAnimTimer = f.weaponAnimTimer ?? 0;
       r.weaponAnimKind = f.weaponAnimKind ?? null;
       r.distanceTraveled = f.distanceTraveled;
@@ -1075,6 +1093,21 @@ export class GameEngine {
       }
     });
 
+    for (const event of data.events) {
+      if (event.t > targetSec) break;
+      if (event.kind === 'round' && event.round && event.eventId && event.ownerId && targetSec - event.t < .8) {
+        this.rounds.add({ ...event, round: event.round, eventId: event.eventId, ownerId: event.ownerId }, event.t, this.isAirMap() ? .9 : 0);
+      }
+      if (event.kind === 'impact' && event.eventId) this.rounds.remove(event.eventId);
+      if (event.flight?.missileId) this.tactics.remove(event.flight.missileId);
+      if (event.action?.phase === 'deflect' && event.action.reference) {
+        this.tactics.remove(event.action.reference);
+        this.removeFlight(event.action.reference);
+      }
+      if (event.kind === 'impact' && !event.intermediate && event.eventId) this.tactics.remove(event.eventId);
+      if (event.action && targetSec - event.t <= 9.1) this.tactics.apply(event.action, this.racers, true, true);
+      if (event.kind === 'flight' && targetSec - event.t <= 4.1) this.applyFlightEvent(event, true);
+    }
     const active = computeActiveReplayEntities(data.events, targetSec);
     for (const item of active) {
       if (item.kind === 'rocket') {
@@ -1095,6 +1128,14 @@ export class GameEngine {
         if (rk) {
           rk.ttl = item.remainingTtl;
           rk.age = item.elapsed;
+          const lane = this.tactics.active.get(rk.eventId)?.shot;
+          rk.committed = lane?.lat;
+          rk.diverted = !!lane?.aim;
+          const target = this.racers.find(r => r.id === rk.targetId);
+          if (target && (data.combatRevision ?? 1) >= 3) {
+            rk.s = Math.min(rk.s, target.s);
+            rk.lat = lane?.lat ?? target.lat;
+          }
           rk.y = item.elapsed >= 0.72 ? rk.cruiseAlt : item.elapsed >= 0.18 ? startY + 0.95 + ((item.elapsed - 0.18) / 0.54) * (rk.cruiseAlt - (startY + 0.95)) : startY + item.elapsed * 5.2;
         }
       } else if (item.kind === 'sawblade') {
@@ -1145,6 +1186,18 @@ export class GameEngine {
       this.spawnWeaponFlash(ev.weaponId, evPos);
     }
     switch (ev.kind) {
+      case 'round':
+        if (ev.round && ev.eventId && ev.ownerId) {
+          this.rounds.add({ ...ev, round: ev.round, ownerId: ev.ownerId, eventId: ev.eventId }, ev.t, this.isAirMap() ? .9 : 0);
+          if (ev.round.kind !== 'gatling') this.audio.playWeaponFire(ev.round.kind, audioPos, spatialOpts);
+        }
+        break;
+      case 'tactic':
+        if (ev.action) this.tactics.apply(ev.action, this.racers, true);
+        break;
+      case 'flight':
+        this.applyFlightEvent(ev);
+        break;
       case 'pickup': {
         if (ev.crateIndex !== undefined) {
           const crate = this.world.crates[ev.crateIndex];
@@ -1304,7 +1357,9 @@ export class GameEngine {
       }
       case 'impact': {
         if (ev.eventId) {
+          this.rounds.remove(ev.eventId);
           if (ev.impactKind === 'rocket' && !ev.intermediate) {
+            this.tactics.remove(ev.eventId);
             const rIdx = this.rockets.findIndex((rk) => rk.eventId === ev.eventId);
             if (rIdx >= 0) {
               this.audio.stopMissileScreech(this.rockets[rIdx].eventId);
@@ -1472,7 +1527,7 @@ export class GameEngine {
         sb.latVel *= -1;
         this.spawnBurst(roadToWorld(sb.s, sb.lat, 0.5), 0xfacc15, 10);
       }
-      const pos = roadToWorld(sb.s, sb.lat, 0.45);
+      const pos = roadToWorld(sb.s, sb.lat, .45 + (this.isAirMap() ? .9 : 0));
       sb.mesh.position.set(pos.x, pos.y, pos.z);
       sb.mesh.rotation.y += simDt * 26;
       if (Math.random() < 0.45) this.spawnBurst(pos, 0xfef08a, 1);
@@ -1492,7 +1547,7 @@ export class GameEngine {
       const u = Math.min(1, mt.age / mt.flightDuration);
       const currS = mt.startS + (mt.targetS - mt.startS) * u;
       const currLat = mt.startLat + (mt.targetLat - mt.startLat) * u;
-      const arcY = 0.6 + Math.sin(u * Math.PI) * 7.5;
+      const arcY = (this.isAirMap() ? 1.5 : .6) + Math.sin(u * Math.PI) * 7.5;
       const shellPos = roadToWorld(currS, currLat, arcY);
       mt.shellMesh.position.set(shellPos.x, shellPos.y, shellPos.z);
       const tangent = sampleTrack(currS).tangent;
@@ -1503,7 +1558,7 @@ export class GameEngine {
       }
       mt.reticleMesh.scale.setScalar(0.85 + Math.sin(mt.age * 16) * 0.14);
       if (u >= 1) {
-        const blastPos = roadToWorld(mt.targetS, mt.targetLat, 0.65);
+        const blastPos = roadToWorld(mt.targetS, mt.targetLat, this.isAirMap() ? 1.55 : .65);
         this.spawnBlast(blastPos, 6.4, 0.55, 0xffb350);
         this.spawnSmokePuff(blastPos, 2.5, 5, 0x504942);
         this.spawnShockwave(blastPos, 0x10b981, 10.5, 0.55);
@@ -1553,7 +1608,7 @@ export class GameEngine {
       let target = rk.targetId
         ? this.racers.find((r) => r.id === rk.targetId && !r.finished && r.phaseTimer <= 0)
         : null;
-      if (!target || target.s < prevS - 2) {
+      if ((this.lastReplay?.combatRevision ?? 1) < 3 && (!target || target.s < prevS - 2)) {
         const [t1] = pickRocketTargets(prevS, rk.ownerId, this.racers);
         target = t1;
         rk.targetId = target?.id ?? null;
@@ -1570,7 +1625,8 @@ export class GameEngine {
         cruiseAlt: rk.cruiseAlt,
         cruiseSpeed: rk.speed,
         targetS: target && target.s > prevS - 2 ? target.s : null,
-        targetLat: target && target.s > prevS - 2 ? target.lat : null,
+        minimumDiveTime: (this.lastReplay?.combatRevision ?? 1) >= 3,
+        targetLat: rk.committed ?? (target && target.s > prevS - 2 ? target.lat : null),
         dt: simDt,
         wallHalfWidth: WALL_HALF_WIDTH,
       });
@@ -1602,6 +1658,11 @@ export class GameEngine {
       const ol = this.oils[i];
       ol.ttl -= simDt;
       ol.age += simDt;
+      if (ol.kind === 'napalm' && !this.comfort.reducedMotion) {
+        for (let j = 1; j < ol.mesh.children.length; j++) {
+          ol.mesh.children[j].scale.y = .77 + .32 * Math.sin(ol.age * 16 + j * 2.8);
+        }
+      }
       if (ol.kind === 'mine') {
         if (ol.pulseCore) {
           const pulse = 0.8 + Math.sin(ol.age * 9.5) * 0.5;
@@ -2027,6 +2088,7 @@ export class GameEngine {
       oldRig.dispose();
     }
     const nextRig = buildKartRig(player.customization, {
+      combatProps: this.textures.combatProps,
       carbonMap: this.textures.carbonMap,
       tireTreadMap: this.textures.tireTreadMap,
       suitFabricMap: this.textures.suitFabricMap,
@@ -2096,6 +2158,7 @@ export class GameEngine {
       drone.speed = Math.max(30, player.speed);
       drone.crash = null;
       drone.spinTimer = 0;
+      drone.discDrag = drone.frostGrip = drone.cleanseTimer = 0;
       drone.flipTimer = 0;
       drone.heldWeapon = null;
       drone.abilityCooldown = 999;
@@ -2125,9 +2188,10 @@ export class GameEngine {
     player.napalmTimer = 0;
     player.harpoonTimer = 0;
     player.empFlashTimer = 0;
+    player.discDrag = player.frostGrip = player.cleanseTimer = 0;
+    player.nitroReserve = false;
     player.shieldTimer = 0;
     player.boostTimer = 0;
-    player.driftCharge = 0;
     player.speed = Math.max(32, player.speed);
 
     if (drill.characterId) {
@@ -2190,6 +2254,11 @@ export class GameEngine {
     if (player.s >= FINISH_S - 260) {
       const shift = player.s - (START_S + 85);
       for (const r of this.racers) r.s = Math.max(START_S + 10, r.s - shift);
+      for (const field of this.tactics.active.values()) field.shot.s -= shift;
+      for (const actor of this.flights.values()) {
+        actor.origin -= shift;
+        actor.s -= shift;
+      }
       for (const rk of this.rockets) rk.s -= shift;
       for (const ol of this.oils) ol.s -= shift;
       for (const sb of this.sawblades) sb.s -= shift;
@@ -2218,7 +2287,7 @@ export class GameEngine {
         player.abilityCooldown = 0;
       }
       if (drill.weaponId === 'repair') {
-        player.empFlashTimer = Math.max(player.empFlashTimer, 1.5);
+        player.discDrag = Math.max(player.discDrag, 1.15);
       }
 
       // Pace Training Drones cleanly within demonstration range of the player
@@ -2346,7 +2415,13 @@ export class GameEngine {
   }
 
   public applyRemoteHazardEvent(event: WorldHazardEvent): void {
-    if (event.ownerId === this.playerId) return;
+    if (event.ownerId === this.playerId && event.flight?.phase !== 'intercept' && event.action?.phase !== 'deflect') return;
+    if (event.kind === 'round' && event.round) return this.receiveRound({ ...event, round: event.round });
+    if (event.kind === 'tactic') return this.receiveTactic(event);
+    if (event.kind === 'flight') {
+      this.receiveFlight(event);
+      return;
+    }
     const owner = this.racers.find((r) => r.id === event.ownerId);
     const hoverH = owner ? this.getKartHoverHeight(owner, this.raceTime) : this.isAirMap() ? 0.9 : 0;
     const evPos = roadToWorld(event.s, event.lat, 0.75 + hoverH);
@@ -2433,6 +2508,11 @@ export class GameEngine {
       const owner = this.racers.find((r) => r.id === event.ownerId);
       if (owner && event.abilityId) {
         const def = getCharacter(owner.customization.characterId);
+        if (event.abilityId === 'sawblade') this.spawnSawblade(event.eventId + '-saw', owner.id, event.s + 2.8, event.lat, event.latVel ?? 14);
+        if (event.abilityId === 'mortar') this.spawnMortar(event.eventId + '-mrt', owner.id, event.s, event.lat);
+        if (event.abilityId === 'harpoon' && event.targetId) this.spawnHarpoonTether(owner.id, event.targetId);
+        if (event.abilityId === 'cloakSpike') this.spawnCaltropFan(event.eventId + '-cal', owner.id, event.s - 3.6, event.lat, true);
+        if (event.abilityId === 'cryoNova') this.spawnIcePatch(event.eventId + '-ice', owner.id, event.s - 3.6, event.lat);
         if (event.abilityId === 'gatling') owner.gatlingTimer = def.abilityDuration;
         if (event.abilityId === 'ramPlow') owner.ramPlowTimer = def.abilityDuration;
         if (event.abilityId === 'cloakSpike') owner.phaseTimer = def.abilityDuration;
@@ -2441,7 +2521,7 @@ export class GameEngine {
         this.audio.playAbility(event.abilityId, evPos);
         this.spawnAbilityFlash(event.abilityId, event.s, event.lat, hoverH);
         const abHex = new THREE.Color(def.accentColor).getHex();
-        this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: event.abilityId, eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: abHex });
+        this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', targetId: event.targetId, latVel: event.latVel, abilityId: event.abilityId, eventId: event.eventId, ownerId: event.ownerId, s: event.s, lat: event.lat, color: abHex });
         this.recordCombatBroadcast({
           id: event.eventId,
           attacker: owner,
@@ -2474,10 +2554,21 @@ export class GameEngine {
     }
   }
 
-  public applyRemoteHit(targetId: string, kind: CombatHitKind, ownerId?: string): void {
+  public applyRemoteHit(targetId: string, kind: CombatHitKind, ownerId?: string, eventId?: string): void {
     const target = this.racers.find((r) => r.id === targetId);
     if (!target) return;
     const owner = ownerId ? this.racers.find((r) => r.id === ownerId) : null;
+    if (eventId) {
+      this.rounds.remove(eventId);
+      const blade = this.sawblades.find(sb => sb.eventId === eventId);
+      if (blade) blade.ttl = 0;
+      const trap = this.oils.find(o => o.eventId === eventId);
+      if (trap) trap.ttl = 0;
+    }
+    if (kind === 'rocket' && eventId) {
+      const rocket = this.rockets.find(r => r.eventId === eventId);
+      if (rocket) this.removeMissile(rocket);
+    }
     const dur = kind === 'ramPlow' ? 0.95 : kind === 'mortar' || kind === 'mine' ? 0.85 : kind === 'ice' || kind === 'cryoNova' ? 0.72 : 0.68;
     const outcome =
       kind === 'rocket'
@@ -2495,6 +2586,7 @@ export class GameEngine {
       t: this.raceTime,
       kind: 'impact',
       impactKind: kind,
+      eventId,
       ownerId: owner?.id,
       victimId: target.id,
       s: target.s,
@@ -2503,6 +2595,7 @@ export class GameEngine {
       blocked: outcome !== 'hit',
     });
     if (outcome === 'hit') {
+      if (owner) this.displaceOnHit(owner, target, kind);
       const hitPos = this.racerWorldPos(target, 0, 0, 1.0);
       this.spawnBurst(hitPos, profile.fxHex, 22);
       this.spawnBurst(hitPos, profile.fxSecondaryHex, 10);
@@ -2532,6 +2625,125 @@ export class GameEngine {
     }
   }
 
+  /** One event shape feeds the local simulation, online relay and saved race. */
+  private publishTactic(action: TacticEvent): void {
+    const event: WorldHazardEvent = {
+      eventId: [action.id, action.phase, action.targetId, action.reference, action.aim].join(':'),
+      kind: 'tactic', action, ownerId: action.ownerId, targetId: action.targetId, s: action.s, lat: action.lat,
+    };
+    this.receiveTactic(event);
+    if (this.isMultiplayer && action.ownerId === this.playerId) this.callbacks.onEmitEvent?.(event);
+  }
+
+  private receiveTactic(event: WorldHazardEvent): void {
+    if (!event.action) return;
+    this.replayRecorder.recordEvent({ ...event, kind: 'tactic', color: 0xffffff, t: this.raceTime });
+    this.tactics.apply(event.action, this.racers, false);
+  }
+
+  private tacticFeedback(e: TacticEvent, owner: RacerEntity, target?: RacerEntity, blocked = false) {
+    const live = this.mode !== 'replay';
+    const now = live ? this.raceTime : this.replayTime;
+    const lift = this.getKartHoverHeight(owner, now);
+    const pos = roadToWorld(e.s, e.lat, lift + .9);
+    const slot = TACTICS[e.move];
+    const driver = getCharacter(owner.customization.characterId);
+    const item = WEAPONS.find(w => w.id === slot);
+    const color = new THREE.Color(item?.color ?? driver.accentColor).getHex();
+    const label = item?.name ?? driver.abilityName;
+    if (e.move === 'markLane') {
+      const rocket = this.rockets.find(r => r.eventId === e.id);
+      if (e.phase === 'launch') {
+        if (rocket) { rocket.committed = e.lat; rocket.diverted = !!e.aim; }
+        if (target?.isPlayer && live) {
+          this.showBanner(e.aim ? 'DECOY LOCKED' : 'DIVE · LEAVE THE RING', e.aim ? 'boost' : 'warn', .85);
+          this.audio.playUiTick();
+        }
+      } else if (e.phase === 'miss') {
+        this.spawnBurst(pos, 0xffb251, 12);
+        if (rocket) this.removeMissile(rocket);
+      }
+      return;
+    }
+    if (e.phase === 'launch') {
+      if (!live || (!owner.isPlayer && !owner.isAI)) {
+        if (item) {
+          this.audio.playWeaponFire(item.id, pos);
+          this.spawnWeaponFlash(item.id, pos);
+        } else {
+          this.audio.playAbility(driver.abilityId, pos);
+          this.spawnAbilityFlash(driver.abilityId, e.s, e.lat, lift);
+        }
+      }
+      if (live) {
+        this.recordCombatBroadcast({ attacker: owner, victim: target, source: slot, label, verb: 'USED', tone: 'fired' });
+        if (owner.isPlayer && !this.tutorialActive) {
+          const text = e.move === 'nitro' ? (owner.nitroReserve ? 'NITRO · 1 LEFT' : 'NITRO · EMPTY')
+            : e.move === 'sling' ? 'DRAFT · TAP E TO RELEASE' : label.toUpperCase();
+          this.showBanner(text, 'boost', 1);
+        }
+      }
+      return;
+    }
+    if (e.phase === 'pulse') {
+      if (e.move === 'salvo') {
+        for (const lane of [0, e.aim * 4.4]) {
+          const landing = roadToWorld(e.s + 54, lane, lift + .45);
+          this.spawnBlast(landing, 3, .36, 0xff6036);
+          this.spawnBurst(landing, 0xffcb5c, 13);
+        }
+        return;
+      }
+      const muzzle = this.racerWorldPos(owner, 2, 0, .9);
+      this.spawnBurst(muzzle, color, 5);
+      if (target?.isPlayer && live && e.aim === 1) this.showBanner('MARKED · BREAK SIGHT', 'warn', .7);
+      return;
+    }
+    if (e.phase === 'deflect') {
+      if (e.reference) this.removeFlight(e.reference);
+      const rocket = this.rockets.find(r => r.eventId === e.reference);
+      if (rocket) this.removeMissile(rocket);
+      this.spawnBurst(pos, 0x68eaff, 20);
+      this.audio.playRespawnShield();
+      if (live && owner.isPlayer) this.showBanner('REBOUND BOOST', 'boost', .9);
+      return;
+    }
+    if (e.phase === 'break') {
+      if (live && owner.isPlayer && e.move === 'sling') this.showBanner('DRAFT LOST', 'warn', .8);
+      return;
+    }
+    if (e.phase === 'clear') {
+      this.spawnBurst(pos, color, 8);
+      return;
+    }
+    if (!target) return;
+    const hit = this.racerWorldPos(target, 0, 0, .8);
+    const boost = e.phase === 'boost';
+    this.spawnBurst(hit, color, 16);
+    if (boost) this.audio.playBoost(hit);
+    else this.audio.playImpact(e.move === 'salvo' ? 'mortar' : e.move === 'airCannon' ? 'sonic' : 'ice', hit);
+    if (!live) return;
+    const verb = blocked ? 'SHIELDED' : boost ? 'BOOSTED' : e.phase === 'push' ? 'PUSHED'
+      : e.phase === 'slip' ? 'ICED' : 'SLOWED';
+    this.recordCombatBroadcast({ attacker: owner, victim: target, source: slot, label, verb,
+      tone: blocked ? 'blocked' : boost ? 'fired' : 'hit' });
+    if (target.isPlayer) this.showBanner(verb + ' · ' + label.toUpperCase(), boost || blocked ? 'boost' : 'hit', .95);
+  }
+
+  private removeMissile(rocket: ActiveRocket): void {
+    this.tactics.remove(rocket.eventId);
+    this.audio.stopMissileScreech(rocket.eventId);
+    this.scene.remove(rocket.mesh);
+    disposeObject3D(rocket.mesh);
+    const index = this.rockets.indexOf(rocket);
+    if (index >= 0) this.rockets.splice(index, 1);
+  }
+
+  private stepTactics(playback: boolean): void {
+    this.tactics.update(playback ? this.replayTime : this.raceTime, this.racers, playback, this.isAirMap(),
+      this.camera.position, this.comfort.reducedMotion);
+  }
+
   public triggerPlayerWeapon(): void {
     const player = this.racers.find((r) => r.isPlayer);
     if (!player || !player.heldWeapon || player.crash || player.finished || this.mode !== 'playing') return;
@@ -2549,11 +2761,23 @@ export class GameEngine {
 
   public triggerPlayerAbility(): void {
     const player = this.racers.find((r) => r.isPlayer);
-    if (!player || player.finished || this.mode !== 'playing') return;
+    if (!player || player.finished || player.crash || this.mode !== 'playing') return;
     this.useRaceAbility(player);
   }
 
   private useRaceAbility(racer: RacerEntity): void {
+    if (racer.crash || racer.finished || racer.abilityCooldown > 0) return;
+    const ability = getCharacter(racer.customization.characterId).abilityId;
+    const target = ability === 'harpoon' ? this.racers.filter(r => !r.crash && !r.phaseTimer &&
+      inSight(racer, r, 48, 5)).sort((a,b) => a.s - b.s)[0] : undefined;
+    if (ability === 'harpoon' && !target) {
+      if (racer.isPlayer) this.showBanner('HARPOON · LINE UP WITHIN 48 M', 'info', .9);
+      return;
+    }
+    if (ability === 'mortar' && !clearSalvoArc(racer.s, 52)) {
+      if (racer.isPlayer) this.showBanner('NO CLEAR ARC', 'warn', .8);
+      return;
+    }
     const fired = activateCharacterAbility(racer);
     if (!fired) return;
     const def = getCharacter(racer.customization.characterId);
@@ -2576,101 +2800,290 @@ export class GameEngine {
     this.spawnShockwave(abPos, abHex, fired === 'cryoNova' ? 14 : 5.8, 0.52);
 
     const eventId = `ab-${racer.id}-${Math.floor(this.raceTime * 1000)}`;
+    const latVel = fired === 'sawblade' ? (Math.sign(racer.steer) || (racer.lat > 0 ? -1 : 1)) * 14 : undefined;
+    const event = { eventId, kind: 'ability' as const, ownerId: racer.id, abilityId: fired,
+      s: racer.s, lat: racer.lat, targetId: target?.id, latVel };
+    this.replayRecorder.recordEvent({ ...event, t: this.raceTime, color: abHex });
+    if (this.isMultiplayer && racer.isPlayer) this.callbacks.onEmitEvent?.(event);
+    this.recordCombatBroadcast({ id: eventId, attacker: racer, victim: target, source: fired,
+      verb: target ? 'LOCKED' : 'USED', tone: 'fired' });
+
     if (fired === 'sawblade') {
-      const sweepDir = (racer.steer !== 0 ? Math.sign(racer.steer) : racer.slotIndex % 2 === 0 ? 1 : -1) * 14;
-      this.spawnSawblade(eventId + '-saw', racer.id, racer.s + 2.8, racer.lat, sweepDir);
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, latVel: sweepDir, s: racer.s, lat: racer.lat, color: abHex });
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId: eventId + '-saw', kind: 'sawblade', ownerId: racer.id, s: racer.s + 2.8, lat: racer.lat });
-      }
+      this.spawnSawblade(eventId + '-saw', racer.id, racer.s + 2.8, racer.lat, latVel!);
     } else if (fired === 'cloakSpike') {
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
       this.spawnCaltropFan(eventId + '-cal', racer.id, racer.s - 3.6, racer.lat, true);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId: eventId + '-cal', kind: 'caltrop', ownerId: racer.id, s: racer.s - 3.6, lat: racer.lat });
-      }
     } else if (fired === 'napalm') {
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
-      this.spawnNapalmPatch(`${eventId}-nap0`, racer.id, racer.s - 3.8, racer.lat);
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'napalm', eventId: `${eventId}-nap0`, ownerId: racer.id, s: racer.s - 3.8, lat: racer.lat, color: 0xf97316 });
-      const abTail = this.racerWorldPos(racer, -2.0, 0, 0.55);
-      this.spawnBurst(abTail, 0xf97316, 20);
-      this.spawnBlast(abTail, 3.1, 0.42, 0xff9b38);
-      this.spawnSmokePuff(abTail, 1.5, 3, 0x64748b);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId: `${eventId}-nap0`, kind: 'napalm', ownerId: racer.id, s: racer.s - 3.8, lat: racer.lat });
-      }
+      const tail = this.racerWorldPos(racer, -2, 0, .55);
+      this.spawnBlast(tail, 3.1, .42, 0xff9b38);
+      this.spawnSmokePuff(tail, 1.5, 3, 0x64748b);
     } else if (fired === 'mortar') {
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
       this.spawnMortar(eventId + '-mrt', racer.id, racer.s, racer.lat);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId: eventId + '-mrt', kind: 'mortar', ownerId: racer.id, s: racer.s, lat: racer.lat });
-      }
-    } else if (fired === 'harpoon') {
-      this.spawnBurst(this.racerWorldPos(racer, 0, 0, 0.9), 0xc084fc, 20);
-      let closest: RacerEntity | null = null;
-      for (const other of this.racers) {
-        if (other === racer || other.finished || other.s <= racer.s || other.s - racer.s > 48) continue;
-        if (!closest || other.s < closest.s) closest = other;
-      }
-      this.replayRecorder.recordEvent({
-        t: this.raceTime,
-        kind: 'ability',
-        abilityId: fired,
-        eventId,
-        ownerId: racer.id,
-        targetId: closest?.id ?? null,
-        s: racer.s,
-        lat: racer.lat,
-        color: abHex,
-      });
-      this.recordCombatBroadcast({
-        id: `${eventId}-use`,
-        attacker: racer,
-        victim: closest,
-        source: fired,
-        verb: closest ? 'LOCKED' : 'USED',
-        tone: 'fired',
-      });
-      if (closest) {
-        if (racer.isPlayer && this.abilityCue) this.abilityCue.locked = true;
-        racer.speed = Math.min(racer.speed + 10.5, Math.max(racer.speed, closest.speed + 6));
-        this.spawnHarpoonTether(racer.id, closest.id);
-        this.resolveCombatHit(racer, closest, 'harpoon', `${eventId}-hp`, 0.72);
-      }
+    } else if (fired === 'harpoon' && target) {
+      if (racer.isPlayer && this.abilityCue) this.abilityCue.locked = true;
+      this.spawnHarpoonTether(racer.id, target.id);
+      racer.speed += 10.5;
+      racer.boostTimer = Math.max(racer.boostTimer, 1.4);
+      racer.boostPower = Math.max(racer.boostPower, 16);
+      this.resolveCombatHit(racer, target, 'harpoon', eventId + '-hp', .72);
     } else if (fired === 'cryoNova') {
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
-      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
-      this.triggerAreaPulse(racer, 14, 'cryoNova', eventId, 0.72);
+      this.triggerAreaPulse(racer, 14, 'cryoNova', eventId, .72);
       this.spawnIcePatch(eventId + '-ice', racer.id, racer.s - 3.6, racer.lat);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId: eventId + '-ice', kind: 'ice', ownerId: racer.id, s: racer.s - 3.6, lat: racer.lat });
-      }
-    } else if (fired === 'gatling') {
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
-      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
-      const mPos = this.racerWorldPos(racer, 2.2, 0, 0.75);
-      this.spawnBurst(mPos, 0xfbbf24, 16);
     } else if (fired === 'ramPlow') {
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ability', abilityId: fired, eventId, ownerId: racer.id, s: racer.s, lat: racer.lat, color: abHex });
-      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
-      const nosePos = this.racerWorldPos(racer, 2.0, 0, 0.5);
-      this.spawnBurst(nosePos, 0x38bdf8, 18);
-    }
-    if (fired !== 'harpoon' && fired !== 'cryoNova' && fired !== 'gatling' && fired !== 'ramPlow') {
-      this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: fired, verb: 'USED', tone: 'fired' });
-    }
-    if (this.isMultiplayer) {
-      this.callbacks.onEmitEvent?.({
-        eventId,
-        kind: 'ability',
-        ownerId: racer.id,
-        abilityId: fired,
-        s: racer.s,
-        lat: racer.lat,
-      });
+      this.spawnBurst(this.racerWorldPos(racer, 2, 0, .5), abHex, 18);
     }
     this.emitHud();
+  }
+
+  private launchRound(racer: RacerEntity, kind: RoundKind, eventId: string) {
+    const shot = aimRound(kind, racer, this.racers, eventId);
+    this.receiveRound(shot);
+    if (this.isMultiplayer && racer.isPlayer) this.callbacks.onEmitEvent?.({ ...shot, kind: 'round' });
+  }
+
+  private receiveRound(shot: Shot) {
+    const { kind } = shot.round;
+    this.rounds.add(shot, this.raceTime, this.isAirMap() ? .9 : 0);
+    this.replayRecorder.recordEvent({ ...shot, kind: 'round', t: this.raceTime, color: CRASH_PROFILES[kind].fxHex });
+    const shooter = this.racers.find(r => r.id === shot.ownerId);
+    if (kind !== 'gatling') {
+      this.recordCombatBroadcast({ attacker: shooter, source: kind, verb: 'FIRED', tone: 'fired' });
+      if (shooter && !shooter.isPlayer && !shooter.isAI) {
+        shooter.weaponAnimKind = kind;
+        shooter.weaponAnimTimer = .7;
+        const origin = roadToWorld(shot.s, shot.lat, this.isAirMap() ? 1.75 : .85);
+        this.audio.playWeaponFire(kind, origin);
+        this.spawnWeaponFlash(kind, origin);
+      }
+      const player = this.racers.find(r => r.isPlayer);
+      if (player && shooter !== player && kind === 'mine' &&
+          Math.abs(player.s + player.speed * .58 - shot.round.endS) < 8 && Math.abs(player.lat - shot.round.endLat) < 5) {
+        this.showBanner('PLASMA · LEAVE THE RING', 'warn', .65);
+      }
+    }
+  }
+
+  private stepRounds(playback: boolean) {
+    const lift = this.isAirMap() ? .9 : 0;
+    this.rounds.step(playback ? this.replayTime : this.raceTime, lift, this.racers, playback,
+      (shot, s, lat, hits) => {
+        const owner = this.racers.find(r => r.id === shot.ownerId);
+        if (!owner) return;
+        const kind = shot.round.kind;
+        const pos = roadToWorld(s, lat, lift + .55);
+        if (kind !== 'gatling') this.spawnBurst(pos, CRASH_PROFILES[kind].fxHex, 16);
+        for (const victim of hits) {
+          this.resolveCombatHit(owner, victim, kind, shot.eventId, kind === 'mine' ? .85 : .7);
+        }
+        if (hits.length || kind === 'gatling' || s >= FINISH_S) return;
+        // A missed shot becomes a single road hazard at its actual landing point.
+        const eventId = shot.eventId + '-land';
+        if (kind === 'mine') this.spawnPlasmaMine(eventId, owner.id, s, lat);
+        else if (kind === 'ice') this.spawnIcePatch(eventId, owner.id, s, lat);
+        else this.spawnOilSlick(eventId, owner.id, s, lat);
+        const event = { eventId, kind, ownerId: owner.id, s, lat };
+        this.replayRecorder.recordEvent({ ...event, t: this.raceTime, color: CRASH_PROFILES[kind].fxHex });
+        if (this.isMultiplayer && owner.isPlayer) this.callbacks.onEmitEvent?.(event);
+      });
+  }
+
+  /** Only the firing client resolves disc and blade collisions. Other clients play
+   * the resulting events, and playback never mutates the recorded racer pose. */
+  private publishFlight(owner: RacerEntity, flight: FlightEvent, s: number, lat: number, targetId?: string): void {
+    const event: WorldHazardEvent = {
+      kind: 'flight', flight, ownerId: owner.id, targetId, s, lat,
+      eventId: flight.attackId + '-' + flight.phase,
+    };
+    this.receiveFlight(event);
+    if (this.isMultiplayer && owner.isPlayer) this.callbacks.onEmitEvent?.(event);
+  }
+
+  private receiveFlight(event: WorldHazardEvent): void {
+    if (!event.flight) return;
+    const ev: ReplayEvent = {
+      ...event, kind: 'flight', t: this.raceTime, color: FLIGHT_COLOR[event.flight.move],
+    };
+    this.replayRecorder.recordEvent(ev);
+    this.applyFlightEvent(ev);
+  }
+
+  private removeFlight(id: string): void {
+    this.flights.get(id)?.dispose();
+    this.flights.delete(id);
+  }
+
+  private applyFlightEvent(ev: ReplayEvent, seeking = false): void {
+    const f = ev.flight;
+    if (!f || !ev.ownerId) return;
+    const owner = this.racers.find(r => r.id === ev.ownerId);
+    if (!owner) return;
+    const live = this.mode !== 'replay' && !seeking;
+    const now = live ? this.raceTime : this.replayTime;
+    const pos = roadToWorld(ev.s, ev.lat, 1 + this.getKartHoverHeight(owner, now));
+    if (f.phase === 'launch') {
+      if (this.flights.has(f.attackId) || now - f.at >= FLIGHT_LIFE[f.move]) return;
+      if (f.move === 'interceptor') {
+        for (const [id, other] of this.flights) {
+          if (other.ownerId === owner.id && other.start.move === f.move) this.removeFlight(id);
+        }
+      }
+      const actor = new CombatFlight(f, owner.id, ev.s, ev.lat, this.textures.combatProps);
+      this.flights.set(f.attackId, actor);
+      actor.place(now, owner, this.getKartHoverHeight(owner, now), this.comfort.reducedMotion);
+      this.scene.add(actor.mesh);
+      if (actor.marker) this.scene.add(actor.marker);
+      if (!seeking && (!live || (this.isMultiplayer && !owner.isPlayer))) {
+        if (f.move === 'railReturn') {
+          this.audio.playAbility('sawblade', pos);
+          this.spawnAbilityFlash('sawblade', ev.s, ev.lat, this.getKartHoverHeight(owner, now));
+        } else {
+          const weapon = f.move === 'skipDisc' ? 'ice' : 'shock';
+          this.audio.playWeaponFire(f.move, pos);
+          this.spawnWeaponFlash(weapon, pos);
+        }
+        if (live) {
+          const source = f.move === 'railReturn' ? 'sawblade' : f.move === 'skipDisc' ? 'ice' : 'shock';
+          this.recordCombatBroadcast({ attacker: owner, source, tone: 'fired',
+            verb: f.move === 'interceptor' ? 'DEPLOYED' : 'FIRED',
+            label: source === 'sawblade' ? 'Rail Return' : getWeapon(source).name });
+        }
+      }
+      return;
+    }
+
+    const actor = this.flights.get(f.attackId);
+    if (f.phase === 'bank') {
+      if (actor) actor.bankLane = f.aim;
+      if (live && owner.isPlayer) this.showBanner('RETURN · HOLD THE RING', 'info', .72);
+    } else if (f.phase === 'skip') {
+      if (actor) actor.skipAt = f.at;
+    } else {
+      this.removeFlight(f.attackId);
+    }
+    if (seeking || f.phase === 'expire') return;
+    this.spawnBurst(pos, ev.color, 12);
+    if (f.phase === 'intercept') {
+      if (f.missileId) this.tactics.remove(f.missileId);
+      const index = this.rockets.findIndex(r => r.eventId === f.missileId);
+      if (index >= 0) {
+        const [rocket] = this.rockets.splice(index, 1);
+        this.audio.stopMissileScreech(rocket.eventId);
+        this.scene.remove(rocket.mesh);
+        disposeObject3D(rocket.mesh);
+      }
+      this.audio.playRespawnShield();
+      if (live) {
+        if (owner.isPlayer) this.showBanner('MISSILE INTERCEPTED', 'boost', 1.15);
+        this.recordCombatBroadcast({ attacker: owner, source: 'shock', label: getWeapon('shock').name, verb: 'INTERCEPTED', tone: 'blocked' });
+      }
+    } else if (f.phase === 'contact') {
+      const target = this.racers.find(r => r.id === ev.targetId);
+      if (!target) return;
+      this.audio.playImpact('ice', target.isPlayer ? undefined : pos);
+      if (!live) return;
+      const outcome = applyDiscDrag(target);
+      if (outcome === 'hit') {
+        owner.hitsLanded++;
+        if (target.isPlayer) this.showBanner('DISC DRAG', 'hit', 1.15);
+      }
+      this.recordCombatBroadcast({ attacker: owner, victim: target, source: 'ice', label: getWeapon('ice').name,
+        verb: outcome === 'hit' ? 'SLOWED' : formatImpactVerb('ice', outcome),
+        tone: outcome === 'hit' ? 'hit' : 'blocked' });
+    } else if (f.phase === 'catch') {
+      if (live) owner.abilityCooldown = Math.max(0, owner.abilityCooldown - 6);
+      if (owner.isPlayer) {
+        this.audio.playPickup();
+        if (live) this.showBanner('BLADE CAUGHT · −6s', 'boost', 1.1);
+      }
+    } else if (f.phase === 'bank') {
+      this.audio.playImpact('sawblade', pos);
+    }
+  }
+
+  private stepFlights(now: number, replay: boolean): void {
+    for (const [id, actor] of this.flights) {
+      const owner = this.racers.find(r => r.id === actor.ownerId);
+      const { start } = actor;
+      const age = now - start.at;
+      if (!owner || owner.finished || age > FLIGHT_LIFE[start.move] + .12) {
+        this.removeFlight(id);
+        continue;
+      }
+      const previous = actor.s;
+      actor.place(now, owner, this.getKartHoverHeight(owner, now), this.comfort.reducedMotion);
+      const authority = !replay && (!this.isMultiplayer || owner.isPlayer);
+      const distanceSq = actor.mesh.position.distanceToSquared(this.camera.position);
+      actor.mesh.visible = distanceSq < 220 ** 2;
+      if (actor.marker) actor.marker.visible = actor.mesh.visible;
+      if (start.move !== 'interceptor' && distanceSq < 85 ** 2 && !this.comfort.reducedMotion &&
+          now - actor.lastTrail >= .04) {
+        actor.lastTrail = now;
+        this.spawnBurst(actor.mesh.position, FLIGHT_COLOR[start.move], 2);
+      }
+      if (actor.s >= FINISH_S || owner.s >= FINISH_S) {
+        this.removeFlight(id);
+        continue;
+      }
+      if (start.move === 'interceptor') {
+        if (age >= FLIGHT_LIFE.interceptor) this.removeFlight(id);
+        continue;
+      }
+      if (!replay && !actor.warned && !owner.isPlayer) {
+        const player = this.racers.find(r => r.isPlayer);
+        if (player && player.s > actor.s && player.s - actor.s < 28 && Math.abs(player.lat - actor.lat) < 3) {
+          this.showBanner(start.move === 'skipDisc' ? 'DISC · CHANGE LANE' : 'BLADE INCOMING', 'warn', .7);
+          this.audio.playUiTick();
+          actor.warned = true;
+        }
+      }
+      if (!authority) {
+        if (age >= FLIGHT_LIFE[start.move]) this.removeFlight(id);
+        continue;
+      }
+      const phase = (kind: FlightEvent['phase'], aim = start.aim, targetId?: string) =>
+        this.publishFlight(owner, { ...start, phase: kind, at: now, aim }, actor.s, actor.lat, targetId);
+      const minS = Math.min(previous, actor.s);
+      const maxS = Math.max(previous, actor.s);
+      if (start.move === 'skipDisc') {
+        let trap: { s: number; eventId: string } | undefined;
+        for (const { shot } of this.tactics.active.values()) {
+          if (shot.move === 'snare' && shot.id !== actor.skippedTrap && shot.s >= minS - 1 &&
+              shot.s <= maxS + 10 && Math.abs(shot.lat - actor.lat) < 2.15 &&
+              (!trap || shot.s < trap.s)) trap = { s: shot.s, eventId: shot.id };
+        }
+        for (const oil of this.oils) {
+          if (oil.eventId === actor.skippedTrap || oil.s < minS - 1 || oil.s > maxS + 10 ||
+              Math.abs(oil.lat - actor.lat) >= 1.9) continue;
+          if (!trap || oil.s < trap.s) trap = oil;
+        }
+        if (trap && actor.skipAt === undefined) {
+          phase('skip');
+          actor.skippedTrap = trap.eventId;
+        } else if (trap && trap.eventId !== actor.skippedTrap && trap.s <= maxS + 1) {
+          phase('expire');
+          continue;
+        }
+      } else if (age >= BANK_TIME && actor.bankLane === undefined) {
+        phase('bank', owner.lat);
+      }
+      let first: RacerEntity | undefined;
+      for (const rival of this.racers) {
+        if (rival === owner || rival.finished || actor.hits.has(rival.id) ||
+            rival.s < minS - 1.45 || rival.s > maxS + 1.45 || Math.abs(rival.lat - actor.lat) >= 1.65) continue;
+        if (start.move === 'skipDisc') {
+          if (!first || rival.s < first.s) first = rival;
+        } else {
+          actor.hits.add(rival.id);
+          const returning = actor.bankLane !== undefined;
+          if (returning && !this.isMultiplayer && this.tactics.deflect(rival, now, id)) break;
+          this.resolveCombatHit(owner, rival, 'sawblade', id + (returning ? '-return-' : '-') + rival.id, .8);
+        }
+      }
+      if (first) phase('contact', 0, first.id);
+      if (age >= FLIGHT_LIFE[start.move] && this.flights.has(id)) {
+        const caught = start.move === 'railReturn' && !owner.crash && Math.abs(owner.lat - actor.lat) < 1.45;
+        phase(caught ? 'catch' : 'expire');
+      }
+    }
   }
 
   private fireWeapon(racer: RacerEntity, weapon: WeaponId): void {
@@ -2678,7 +3091,7 @@ export class GameEngine {
     racer.weaponAnimKind = weapon;
     const firePos = racer.isPlayer ? undefined : this.racerWorldPos(racer, 0, 0, 0.9);
     this.audio.playWeaponFire(weapon, firePos);
-    this.spawnWeaponFlash(weapon, this.racerWorldPos(racer, weapon === 'rocket' ? 1.5 : -1.3, 0, .86));
+    this.spawnWeaponFlash(weapon, this.racerWorldPos(racer, ['rocket','ice','mine','sonic'].includes(weapon) ? 1.5 : -1.3, 0, .86));
     const eventId = `wp-${racer.id}-${weapon}-${Math.floor(this.raceTime * 1000)}-${Math.floor(Math.random() * 999)}`;
 
     if (weapon === 'turbo') {
@@ -2699,6 +3112,7 @@ export class GameEngine {
     }
 
     if (weapon === 'repair') {
+      racer.discDrag = racer.frostGrip = 0;
       racer.spinTimer = 0;
       racer.empFlashTimer = 0;
       racer.shieldTimer = Math.max(racer.shieldTimer, 2.1);
@@ -2711,42 +3125,8 @@ export class GameEngine {
       return;
     }
 
-    if (weapon === 'oil') {
-      const s = racer.s - 3.6;
-      this.spawnOilSlick(eventId, racer.id, s, racer.lat);
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'oil', weaponId: 'oil', eventId, ownerId: racer.id, s, lat: racer.lat, color: 0x8b5cf6 });
-      if (racer.isPlayer) this.showBanner('OIL DROPPED', 'warn', 0.9);
-      this.spawnBurst(roadToWorld(s, racer.lat, 0.25), 0x8b5cf6, 14);
-      this.spawnShockwave(roadToWorld(s, racer.lat, 0.2), 0xa855f7, 3.6, 0.36);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId, kind: 'oil', ownerId: racer.id, weaponId: 'oil', s, lat: racer.lat });
-      }
-      return;
-    }
-
-    if (weapon === 'ice') {
-      const s = racer.s - 3.6;
-      this.spawnIcePatch(eventId, racer.id, s, racer.lat);
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'ice', weaponId: 'ice', eventId, ownerId: racer.id, s, lat: racer.lat, color: 0x67e8f9 });
-      if (racer.isPlayer) this.showBanner('CRYO TRAP SET', 'info', 0.95);
-      this.spawnBurst(roadToWorld(s, racer.lat, 0.35), 0x67e8f9, 18);
-      this.spawnShockwave(roadToWorld(s, racer.lat, 0.25), 0x67e8f9, 4.4, 0.42);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId, kind: 'ice', ownerId: racer.id, weaponId: 'ice', s, lat: racer.lat });
-      }
-      return;
-    }
-
-    if (weapon === 'mine') {
-      const s = racer.s - 3.8;
-      this.spawnPlasmaMine(eventId, racer.id, s, racer.lat);
-      this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'mine', weaponId: 'mine', eventId, ownerId: racer.id, s, lat: racer.lat, color: 0xfb7185 });
-      if (racer.isPlayer) this.showBanner('MINE ARMED', 'warn', 0.95);
-      this.spawnBurst(roadToWorld(s, racer.lat, 0.35), 0xfb7185, 16);
-      this.spawnShockwave(roadToWorld(s, racer.lat, 0.25), 0xfb7185, 3.8, 0.4);
-      if (this.isMultiplayer && racer.isPlayer) {
-        this.callbacks.onEmitEvent?.({ eventId, kind: 'mine', ownerId: racer.id, weaponId: 'mine', s, lat: racer.lat });
-      }
+    if (weapon === 'oil' || weapon === 'ice' || weapon === 'mine') {
+      this.launchRound(racer, weapon, eventId);
       return;
     }
 
@@ -2761,10 +3141,9 @@ export class GameEngine {
       }
       this.recordCombatBroadcast({ id: `${eventId}-use`, attacker: racer, source: 'sonic', verb: 'FIRED', tone: 'fired' });
       for (const other of this.racers) {
-        if (other.id === racer.id) continue;
+        if (other.id === racer.id || other.finished || other.crash) continue;
         const ds = other.s - racer.s;
         if (ds >= -2 && ds <= 24 && Math.abs(other.lat - racer.lat) <= 6.5) {
-          other.latVel += (other.lat >= racer.lat ? 1 : -1) * 11;
           this.resolveCombatHit(racer, other, 'sonic', `${eventId}-${other.id}`, 0.55);
         }
       }
@@ -2801,7 +3180,8 @@ export class GameEngine {
     }
 
     // Twin Supersonic Top-Attack Homing Rockets — locks 1st & 2nd ahead (or double-taps 1st if solo target)
-    const [targetA, targetB] = pickRocketTargets(racer.s, racer.id, this.racers);
+    const [targetA, targetB] = pickRocketTargets(racer.s, racer.id,
+      this.racers.filter(r => !this.tactics.hidden(r, this.raceTime)));
     const sameTarget = Boolean(targetA && targetB && targetA.id === targetB.id);
     const shooterHover = this.getKartHoverHeight(racer, this.raceTime);
     const launchBaseY = 0.95 + shooterHover;
@@ -2835,6 +3215,7 @@ export class GameEngine {
         spec.cruiseSpeed,
         launchBaseY,
       );
+      this.rockets[this.rockets.length - 1].diverted = !!(tId && this.tactics.find(tId, 'convoy'));
       this.replayRecorder.recordEvent({
         t: this.raceTime,
         kind: 'rocket',
@@ -2880,9 +3261,9 @@ export class GameEngine {
       this.trauma = Math.min(1, this.trauma + 0.32);
       const banner =
         targetA && targetB && !sameTarget
-          ? 'TWIN ROCKETS: 1ST & 2ND!'
+          ? 'TWO TARGETS LOCKED'
           : targetA
-            ? 'TWIN LOCK ON 1ST!'
+            ? 'TWIN LOCK · ' + targetA.name.toUpperCase()
             : 'TWIN ROCKETS LAUNCHED!';
       this.showBanner(banner, 'boost', 1.2);
     }
@@ -2893,11 +3274,12 @@ export class GameEngine {
     attacker?: RacerEntity | null;
     victim?: RacerEntity | null;
     source: CombatBroadcastSource;
+    label?: string;
     verb: string;
     tone: CombatFeedItem['tone'];
   }): void {
     const outcome: CombatFeedItem['outcome'] =
-      opts.verb === 'SHIELDED'
+      opts.verb === 'SHIELDED' || opts.verb === 'INTERCEPTED'
         ? 'blocked'
         : opts.verb === 'PHASED'
           ? 'phased'
@@ -2912,7 +3294,7 @@ export class GameEngine {
       victimName: opts.victim?.name ?? null,
       source: opts.source,
       outcome,
-      weaponLabel: formatWeaponOrAbilityLabel(opts.source, opts.attacker?.customization.characterId),
+      weaponLabel: opts.label ?? formatWeaponOrAbilityLabel(opts.source, opts.attacker?.customization.characterId),
       verb: opts.verb,
       tone: opts.tone,
       involvesPlayer: Boolean(opts.attacker?.isPlayer || opts.victim?.isPlayer),
@@ -2958,7 +3340,10 @@ export class GameEngine {
       blocked: outcome !== 'hit',
     });
     if (outcome !== 'hit') return false;
-    if (owner) owner.hitsLanded++;
+    if (owner) {
+      owner.hitsLanded++;
+      this.displaceOnHit(owner, victim, kind);
+    }
     const hitPos = this.racerWorldPos(victim, 0, 0, 1.0);
     this.spawnBurst(hitPos, profile.fxHex, 18);
     this.spawnBurst(hitPos, profile.fxSecondaryHex, 8);
@@ -2970,8 +3355,11 @@ export class GameEngine {
     } else {
       this.spawnShockwave(hitPos, profile.fxHex, kind === 'mortar' ? 7.8 : 5.4, 0.48);
     }
-    if (kind === 'mortar' || kind === 'napalm') {
-      this.spawnBlast(hitPos, 5.2, 0.48, kind === 'napalm' ? 0xff7b1a : 0x34d399);
+    if (kind === 'mine' || kind === 'napalm') {
+      this.spawnBlast(hitPos, 5.2, .48, kind === 'napalm' ? 0xff7b1a : 0xff396b);
+      this.spawnSmokePuff(hitPos, 1.8, 3, 0x39445f);
+    } else if (kind === 'ice' || kind === 'cryoNova' || kind === 'oil') {
+      this.spawnSmokePuff(hitPos, 1.6, 3, kind === 'oil' ? 0x302549 : 0xd8f9ff);
     }
     this.audio.playImpact(kind, victim.isPlayer ? undefined : hitPos);
     if (victim.isPlayer) {
@@ -2984,6 +3372,16 @@ export class GameEngine {
     return true;
   }
 
+  private displaceOnHit(owner: RacerEntity, victim: RacerEntity, kind: CombatHitKind) {
+    // The crash animation takes over velocity, so move its origin only after defenses resolve.
+    if (kind === 'sonic') {
+      const side = Math.sign(victim.lat - owner.lat) || (victim.lat > 0 ? -1 : 1);
+      victim.lat = THREE.MathUtils.clamp(victim.lat + side * 1.45, -WALL_HALF_WIDTH + .45, WALL_HALF_WIDTH - .45);
+    } else if (kind === 'harpoon') {
+      victim.lat += THREE.MathUtils.clamp(owner.lat - victim.lat, -1.4, 1.4);
+    }
+  }
+
   private triggerAreaPulse(
     owner: RacerEntity,
     radius: number,
@@ -2992,7 +3390,7 @@ export class GameEngine {
     spinDuration = 0.62,
   ): void {
     for (const other of this.racers) {
-      if (other.id === owner.id) continue;
+      if (other.id === owner.id || other.finished || other.crash) continue;
       const dist = Math.hypot(other.s - owner.s, other.lat - owner.lat);
       if (dist <= radius) {
         this.resolveCombatHit(owner, other, kind, `${eventId}-${other.id}`, spinDuration);
@@ -3154,7 +3552,6 @@ export class GameEngine {
       speed: cruiseSpeed,
       ttl: 18, // Long range so it can hunt down 1st/2nd place from anywhere on the 4.4km course
       spinAngle: 0,
-      flippedIds: new Set<string>(),
       mesh: group,
       spinGroup,
       flameGroup,
@@ -3558,18 +3955,19 @@ export class GameEngine {
       _vecC.set(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
     );
     grp.quaternion.setFromRotationMatrix(_mat4);
-    const ring = new THREE.Mesh(
-      new THREE.CircleGeometry(2.3, 18),
-      new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.78, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
-    ring.rotation.x = -Math.PI / 2;
-    grp.add(ring);
-    const core = new THREE.Mesh(
-      new THREE.ConeGeometry(1.15, 0.85, 8),
-      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
-    core.position.y = 0.38;
-    grp.add(core);
+    const pool = new THREE.Mesh(new THREE.PlaneGeometry(4.9, 5.2).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: this.textures.explosionBlastMap, color: 0xff7616,
+        transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    grp.add(pool);
+    const fire = new THREE.MeshBasicMaterial({ map: this.textures.rocketFlameMap, color: 0xffb12c,
+      transparent: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false });
+    const flame = new THREE.PlaneGeometry(1.25, 2.1).translate(0, 1, 0);
+    for (let i = 0; i < 6; i++) {
+      const tongue = new THREE.Mesh(flame, fire);
+      tongue.position.set(Math.sin(i * 4) * 1.35, 0, Math.cos(i * 4) * .85);
+      tongue.rotation.y = i * 1.15;
+      grp.add(tongue);
+    }
     this.scene.add(grp);
     this.oils.push({ eventId, ownerId, kind: 'napalm', s, lat, ttl: 14, mesh: grp, age: 0 });
   }
@@ -3602,8 +4000,9 @@ export class GameEngine {
   }
 
   private spawnMortar(eventId: string, ownerId: string, s: number, lat: number): void {
-    const targetS = Math.min(PROJECTILE_LIMIT - 20, s + 26);
-    const targetPos = roadToWorld(targetS, lat, 0.08);
+    const classicReplay = this.mode === 'replay' && (this.lastReplay?.combatRevision ?? 1) < 4;
+    const targetS = Math.min(FINISH_S, s + (classicReplay ? 26 : 52));
+    const targetPos = roadToWorld(targetS, lat, this.isAirMap() ? .98 : .08);
     const shellMesh = new THREE.Mesh(
       new THREE.LatheGeometry([[0,-.68],[.18,-.68],[.17,-.44],[.3,-.24],[.31,.17],[.26,.38],[.095,.65],[0,.69]]
         .map(([x,y]) => new THREE.Vector2(x,y)), 16),
@@ -3614,7 +4013,10 @@ export class GameEngine {
       new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     reticleMesh.position.set(targetPos.x, targetPos.y + 0.08, targetPos.z);
-    reticleMesh.rotation.x = -Math.PI / 2;
+    reticleMesh.quaternion.setFromUnitVectors(_vecA.set(0, 0, 1), _vecB.copy(sampleTrack(targetS).up));
+    const player = this.racers.find(r => r.isPlayer);
+    if (this.mode === 'playing' && player && player.id !== ownerId &&
+        Math.abs(player.s + player.speed * .65 - targetS) < 10) this.showBanner('MORTAR · LEAVE THE RING', 'warn', .7);
     this.scene.add(shellMesh);
     this.scene.add(reticleMesh);
     this.mortars.push({ eventId, ownerId, startS: s, targetS, startLat: lat, targetLat: lat, age: 0, flightDuration: 0.65, shellMesh, reticleMesh });
@@ -3871,6 +4273,7 @@ export class GameEngine {
       this.showcaseRig = null;
     }
     this.showcaseRig = buildKartRig(this.customization, {
+      combatProps: this.textures.combatProps,
       carbonMap: this.textures.carbonMap,
       tireTreadMap: this.textures.tireTreadMap,
       suitFabricMap: this.textures.suitFabricMap,
@@ -3924,6 +4327,7 @@ export class GameEngine {
   private spawnRigsForRacers(): void {
     this.racers.forEach((r) => {
       const rig = buildKartRig(r.customization, {
+        combatProps: this.textures.combatProps,
         carbonMap: this.textures.carbonMap,
         tireTreadMap: this.textures.tireTreadMap,
         suitFabricMap: this.textures.suitFabricMap,
@@ -3947,6 +4351,9 @@ export class GameEngine {
   }
 
   private clearTransientCombatActors(): void {
+    this.rounds.clear();
+    this.tactics.clear();
+    for (const id of this.flights.keys()) this.removeFlight(id);
     this.abilityCue = null;
     this.audio.stopAllMissileScreeches();
     this.rockets.forEach((rk) => {
@@ -4041,7 +4448,6 @@ export class GameEngine {
       brake,
       left: this.keys.has('KeyA') || this.keys.has('ArrowLeft'),
       right: this.keys.has('KeyD') || this.keys.has('ArrowRight'),
-      drift: this.keys.has('ControlLeft') || this.keys.has('KeyZ'),
     };
   }
 
@@ -4064,7 +4470,6 @@ export class GameEngine {
         brake: false,
         left: diff < -0.45,
         right: diff > 0.45,
-        drift: false,
       };
     }
 
@@ -4091,7 +4496,17 @@ export class GameEngine {
     // Use weapons smartly
     if (ai.heldWeapon && !ai.finished) {
       ai.aiWeaponTimer -= dt;
-      if (ai.aiWeaponTimer <= 0) {
+      const threatened = ai.heldWeapon === 'shock' && this.racers.some(r => r !== ai && Math.hypot(ai.s-r.s, ai.lat-r.lat) < 12);
+      const linedUp = ai.heldWeapon === 'ice' && this.racers.some(r =>
+        r !== ai && !r.finished && r.s > ai.s && r.s - ai.s < 60 && Math.abs(r.lat - ai.lat) < 1.5);
+      const opportunity = ai.heldWeapon === 'repair' ? !!(ai.spinTimer || ai.empFlashTimer || this.rockets.some(r => r.targetId === ai.id && ai.s-r.s < 125))
+        : ai.heldWeapon === 'sonic' ? this.racers.some(r => inSight(ai, r, 28, 3))
+        : ai.heldWeapon === 'mine' ? this.racers.some(r => inSight(ai, r, 44, 4))
+        : ai.heldWeapon === 'oil' ? this.racers.some(r =>
+          r !== ai && ai.s > r.s + 6 && ai.s < r.s + 32 && Math.abs(ai.lat - r.lat) < 2)
+        : false;
+      const patience = ai.heldWeapon === 'shock' ? 4 : ai.heldWeapon === 'ice' ? 2 : 0;
+      if (threatened || linedUp || opportunity || ai.aiWeaponTimer <= -patience) {
         const w = ai.heldWeapon;
         ai.heldWeapon = null;
         this.fireWeapon(ai, w);
@@ -4111,25 +4526,33 @@ export class GameEngine {
       const close = this.racers.some((r) => r !== ai && Math.abs(r.s - ai.s) < 13);
       const opportunity: Record<AbilityId, boolean> = {
         gatling: laneTargetAhead,
-        ramPlow: close,
+        ramPlow: close || laneTargetAhead,
         sawblade: anyTargetAhead,
-        cloakSpike: chased,
-        harpoon: anyTargetAhead,
-        napalm: chased || Math.abs(sp.curvature) < 0.004,
-        mortar: this.racers.some((r) => r !== ai && r.s > ai.s + 14 && r.s - ai.s < 42),
+        cloakSpike: chased || this.rockets.some(r => r.targetId === ai.id && ai.s-r.s < 105),
+        harpoon: laneTargetAhead,
+        napalm: chased,
+        mortar: laneTargetAhead && clearSalvoArc(ai.s, 52),
         cryoNova: close,
       };
       if (opportunity[ability]) this.useRaceAbility(ai);
-      ai.aiAbilityTimer = 6.0 + Math.random() * 4.5;
+      ai.aiAbilityTimer = ai.abilityCooldown > 0 ? 6 + Math.random() * 4.5 : .4;
     }
 
+    for (const flight of this.flights.values()) {
+      if (flight.ownerId === ai.id && flight.bankLane !== undefined) ai.aiTargetLat = flight.bankLane;
+    }
+    for (const rocket of this.rockets) {
+      if (rocket.targetId === ai.id && rocket.committed !== undefined && !rocket.diverted &&
+          Math.abs(ai.lat - rocket.committed) < 2 && !this.tactics.find(ai.id, 'plate')) {
+        ai.aiTargetLat = rocket.committed + (rocket.committed > 0 ? -3 : 3);
+      }
+    }
     const diff = ai.aiTargetLat - ai.lat;
     return {
       throttle: true,
       brake: false,
       left: diff < -0.55,
       right: diff > 0.55,
-      drift: Math.abs(sp.curvature) > 0.006,
     };
   }
 
@@ -4357,6 +4780,9 @@ export class GameEngine {
         }
         if (simDt > 0) {
           this.stepReplayProjectiles(simDt);
+          this.stepFlights(this.replayTime, true);
+          this.stepTactics(true);
+          this.stepRounds(true);
         }
         this.syncRacerTransforms(simDt);
         this.updateReplayCamera(dt);
@@ -4428,7 +4854,8 @@ export class GameEngine {
 
     for (const r of this.racers) {
       if (r.isPlayer) {
-        const res = stepRacerPhysics(r, this.getPlayerInput(), dt, this.raceTime);
+        const input = this.getPlayerInput();
+        const res = stepRacerPhysics(r, input, dt, this.raceTime);
         if (res.respawnedNow) {
           const rp = this.racerWorldPos(r, 0, 0, 0.75);
           this.spawnBurst(rp, 0x38bdf8, 18);
@@ -4443,21 +4870,10 @@ export class GameEngine {
           this.spawnBurst(this.racerWorldPos(r, 0, 0, 0.5), 0xe2e8f0, 6);
           this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'wall', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0xe2e8f0 });
         }
-        if (res.driftBoostTriggered) {
-          this.audio.playBoost();
-          this.trauma = Math.min(1, this.trauma + 0.16);
-          this.showBanner('DRIFT BOOST!', 'boost', 0.85);
-          this.triggerVoice(r, 'boost');
-          const bp = this.racerWorldPos(r, -1.2, 0, 0.45);
-          this.spawnBurst(bp, 0x38bdf8, 16);
-          this.spawnShockwave(bp, 0x38bdf8, 4.2, 0.36);
-          this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'boost', racerId: r.id, isPlayer: true, s: r.s, lat: r.lat, color: 0x38bdf8 });
-          if (this.tutorialActive && !this.tutorialCompleted) {
-            const drill = TUTORIAL_DRILLS[this.tutorialDrillIndex];
-            if (drill?.targetKind === 'drift' && !this.tutorialActionTriggered) {
-              this.markTutorialActionTriggered('DRIFT BOOST MASTERED!');
-            }
-          }
+        if (this.tutorialActive && !this.tutorialCompleted && !this.tutorialActionTriggered &&
+            TUTORIAL_DRILLS[this.tutorialDrillIndex]?.targetKind === 'steer' &&
+            input.left !== input.right && Math.abs(r.steer) > .25) {
+          this.markTutorialActionTriggered('STEERING COMPLETE');
         }
         if (res.finishedNow && !this.tutorialActive) {
           this.audio.playFinish();
@@ -4473,6 +4889,9 @@ export class GameEngine {
             this.lastReplay = saved;
             saveReplayToStorage(saved);
           }
+          for (const id of this.flights.keys()) this.removeFlight(id);
+          this.rounds.clear();
+          this.tactics.clear();
           this.mode = 'gameover';
           this.audio.setRaceBgmActive(false);
           this.showBanner(`FINISH — #${r.rank}!`, 'boost', 3.0);
@@ -4491,6 +4910,12 @@ export class GameEngine {
           this.replayRecorder.recordEvent({ t: this.raceTime, kind: 'respawn', racerId: r.id, isPlayer: false, s: r.s, lat: r.lat, color: 0x38bdf8 });
         }
       } else {
+        // Remote ability events start these timers. Only local karts run full physics.
+        r.gatlingTimer = Math.max(0, r.gatlingTimer - dt);
+        r.ramPlowTimer = Math.max(0, r.ramPlowTimer - dt);
+        r.harpoonTimer = Math.max(0, r.harpoonTimer - dt);
+        r.napalmTimer = Math.max(0, r.napalmTimer - dt);
+        r.weaponAnimTimer = Math.max(0, r.weaponAnimTimer - dt);
         // Remote multiplayer player smooth interpolation
         const target = this.remoteStateMap.get(r.id);
         if (target) {
@@ -4549,7 +4974,10 @@ export class GameEngine {
             handle.beacon.visible = false;
             let pickupHex = 0xfef08a;
             if (!r.heldWeapon) {
-              const pick = WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
+              const roll = Math.random();
+              const pick = r.rank === 1 && roll < .12 ? 'oil'
+                : r.rank > 1 && roll < .08 ? 'ice'
+                : WEAPONS[Math.floor(Math.random() * WEAPONS.length)].id;
               r.heldWeapon = pick;
               pickupHex = new THREE.Color(getWeapon(pick).color).getHex();
               if (r.isPlayer) {
@@ -4738,23 +5166,18 @@ export class GameEngine {
       }
     });
 
+    this.stepTactics(false);
+    this.stepFlights(this.raceTime, false);
+    this.stepRounds(false);
     // Continuous Death Race contraption fire (Twin Vulcan gatling & Scorch Napalm fire drops)
     for (const r of this.racers) {
-      if (!r.isPlayer && !r.isAI) continue;
-      if (r.gatlingTimer > 0 && !r.crash) {
+      if (r.finished || r.crash || (!r.isPlayer && !r.isAI)) continue;
+      if (r.gatlingTimer > 0) {
         r.gatlingFireAccum -= dt;
         if (r.gatlingFireAccum <= 0) {
-          r.gatlingFireAccum = 0.16;
-          const mPos = roadToWorld(r.s + 2.4, r.lat, 0.68);
-          this.spawnSmokePuff(mPos, .32, 1, 0xbcb4a4);
-          let victim: RacerEntity | null = null;
-          for (const o of this.racers) {
-            if (o === r || o.finished || o.s <= r.s + 2 || o.s - r.s > 38 || Math.abs(o.lat - r.lat) > 2.2) continue;
-            if (!victim || o.s < victim.s) victim = o;
-          }
-          if (victim) {
-            this.resolveCombatHit(r, victim, 'gatling', `gat-${r.id}-${Math.floor(this.raceTime * 1000)}`, 0.7);
-          }
+          r.gatlingFireAccum += .16;
+          this.launchRound(r, 'gatling', `wp-${r.id}-gatling-${Math.floor(this.raceTime * 1000)}`);
+          this.spawnSmokePuff(this.racerWorldPos(r, 2.4, 0, .75), .32, 1, 0xbcb4a4);
         }
       }
       if (r.napalmTimer > 0 && !r.crash) {
@@ -4783,7 +5206,7 @@ export class GameEngine {
         sb.latVel *= -1;
         this.spawnBurst(roadToWorld(sb.s, sb.lat, 0.5), 0xfacc15, 10);
       }
-      const pos = roadToWorld(sb.s, sb.lat, 0.45);
+      const pos = roadToWorld(sb.s, sb.lat, .45 + (this.isAirMap() ? .9 : 0));
       sb.mesh.position.set(pos.x, pos.y, pos.z);
       sb.mesh.rotation.y += dt * 26;
       if (Math.random() < 0.45) this.spawnBurst(pos, 0xfef08a, 1);
@@ -4794,7 +5217,8 @@ export class GameEngine {
         if (r.s < prevS - 2.2 || r.s > sb.s + 2.4) continue;
         if (Math.abs(r.lat - sb.lat) > 2.25) continue;
         const owner = this.racers.find((o) => o.id === sb.ownerId);
-        if (this.resolveCombatHit(owner, r, 'sawblade', sb.eventId, 0.8)) {
+        if (owner && (owner.isAI || owner.isPlayer) && !r.finished && !r.crash && !r.phaseTimer) {
+          this.resolveCombatHit(owner, r, 'sawblade', sb.eventId, .8);
           remove = true;
           break;
         }
@@ -4813,7 +5237,7 @@ export class GameEngine {
       const u = Math.min(1, mt.age / mt.flightDuration);
       const currS = mt.startS + (mt.targetS - mt.startS) * u;
       const currLat = mt.startLat + (mt.targetLat - mt.startLat) * u;
-      const arcY = 0.6 + Math.sin(u * Math.PI) * 7.5;
+      const arcY = (this.isAirMap() ? 1.5 : .6) + Math.sin(u * Math.PI) * 7.5;
       const shellPos = roadToWorld(currS, currLat, arcY);
       mt.shellMesh.position.set(shellPos.x, shellPos.y, shellPos.z);
       const tangent = sampleTrack(currS).tangent;
@@ -4822,7 +5246,7 @@ export class GameEngine {
       if (Math.floor(mt.age * 32) !== Math.floor((mt.age - dt) * 32)) this.spawnSmokePuff(shellPos, .36, 1, 0x74716c);
       mt.reticleMesh.scale.setScalar(0.85 + Math.sin(mt.age * 16) * 0.14);
       if (u >= 1) {
-        const blastPos = roadToWorld(mt.targetS, mt.targetLat, 0.65);
+        const blastPos = roadToWorld(mt.targetS, mt.targetLat, this.isAirMap() ? 1.55 : .65);
         this.spawnBlast(blastPos, 6.4, 0.55, 0xffb350);
         this.spawnSmokePuff(blastPos, 2.5, 5, 0x504942);
         this.spawnShockwave(blastPos, 0x10b981, 10.5, 0.55);
@@ -4830,7 +5254,7 @@ export class GameEngine {
         const owner = this.racers.find((o) => o.id === mt.ownerId);
         this.audio.playImpact('mortar', owner?.isPlayer ? undefined : blastPos);
         for (const r of this.racers) {
-          if (r.id === mt.ownerId) continue;
+          if (r.id === mt.ownerId || r.finished) continue;
           if (Math.hypot(r.s - mt.targetS, r.lat - mt.targetLat) <= 6.2) {
             this.resolveCombatHit(owner, r, 'mortar', `${mt.eventId}-${r.id}`, 0.88);
           }
@@ -4875,12 +5299,13 @@ export class GameEngine {
       const prevPos = { x: rk.mesh.position.x, y: rk.mesh.position.y, z: rk.mesh.position.z };
       rk.ttl -= dt;
 
-      // Re-acquire leader if current target finished or passed
-      let target = rk.targetId ? this.racers.find((r) => r.id === rk.targetId && !r.finished && r.phaseTimer <= 0) : null;
-      if (!target || target.s < prevS - 2) {
-        const [t1] = pickRocketTargets(prevS, rk.ownerId, this.racers);
-        target = t1;
-        rk.targetId = target?.id ?? null;
+      // Smoke and decoys are sampled at launch. The final lane stays fixed through the dive.
+      const target = this.racers.find(r => r.id === rk.targetId && !r.finished);
+      const authority = !this.isMultiplayer || rk.ownerId === this.playerId;
+      if (target && authority && rk.committed === undefined && target.s - prevS <= 65) {
+        const aim = rk.diverted ? (target.lat > 0 ? -1 : 1) : 0;
+        this.publishTactic({ id: rk.eventId, move: 'markLane', phase: 'launch', ownerId: rk.ownerId,
+          at: this.raceTime, targetId: target.id, s: target.s, lat: aim ? decoyLane(target.lat, aim) : target.lat, aim });
       }
 
       const hoverTargetY = 0.95 + (target ? this.getKartHoverHeight(target, this.raceTime) : this.isAirMap() ? 0.9 : 0);
@@ -4893,8 +5318,9 @@ export class GameEngine {
         targetY: hoverTargetY,
         cruiseAlt: rk.cruiseAlt,
         cruiseSpeed: rk.speed,
-        targetS: target && target.s > prevS - 2 ? target.s : null,
-        targetLat: target && target.s > prevS - 2 ? target.lat : null,
+        targetS: target?.s ?? null,
+        minimumDiveTime: true,
+        targetLat: rk.committed ?? (target && target.s > prevS - 2 ? target.lat : null),
         dt,
         wallHalfWidth: WALL_HALF_WIDTH,
       });
@@ -4910,7 +5336,26 @@ export class GameEngine {
 
       this.stepRocketVisualTrail(rk, prevS, dt);
 
-      let exploded = rk.ttl <= 0 || rk.s >= PROJECTILE_LIMIT;
+      const arriving = target && rk.age >= 1.15 && target.s - rk.s <= 2.8 && rk.committed !== undefined;
+      if (arriving && target && (rk.diverted || Math.abs(target.lat - rk.committed!) > 1.8)) {
+        if (authority) this.publishTactic({ id: rk.eventId, move: 'markLane', phase: 'miss', ownerId: rk.ownerId,
+          at: this.raceTime, targetId: target.id, s: target.s, lat: rk.committed!, aim: 0 });
+        else this.removeMissile(rk);
+        continue;
+      }
+      // An escort consumes exactly one guided missile before any impact can run.
+      // Online the room serializes this decision when it receives the hit.
+      if (arriving && target && (!this.isMultiplayer || target.isAI)) {
+        const escort = [...this.flights.values()].find(actor =>
+          actor.ownerId === target.id && actor.start.move === 'interceptor' && this.raceTime - actor.start.at < 4);
+        if (escort) {
+          this.publishFlight(target, { ...escort.start, phase: 'intercept', at: this.raceTime,
+            missileId: rk.eventId }, target.s, target.lat);
+          continue;
+        }
+      }
+      if (arriving && target && !this.isMultiplayer && this.tactics.deflect(target, this.raceTime, rk.eventId)) continue;
+      let exploded = rk.ttl <= 0 || rk.s >= PROJECTILE_LIMIT || (!!rk.targetId && !target);
       const minSweep = prevS - 2.6;
       const maxSweep = rk.s + 2.8;
 
@@ -4918,15 +5363,18 @@ export class GameEngine {
         if (r.id === rk.ownerId) continue;
         // Skip traffic overhead while cruising high in the sky; dive into target near kart altitude
         if (rk.y > hoverTargetY + 3.2 && !(rk.targetId === r.id && Math.abs(r.s - rk.s) <= 3.5)) continue;
-        if (r.s < minSweep || r.s > maxSweep) continue;
         const isTarget = rk.targetId !== null && r.id === rk.targetId;
-        const latHitDist = isTarget ? 3.2 : 2.9;
-        if (Math.abs(r.lat - rk.lat) > latHitDist) continue;
+        if (!isTarget && (r.s < minSweep || r.s > maxSweep)) continue;
+        if (!authority || (rk.targetId && (!isTarget || !arriving))) continue;
+        if (Math.abs(r.lat - (rk.committed ?? rk.lat)) > (isTarget ? 1.8 : 2.9)) continue;
 
         const rPos = this.racerWorldPos(r, 0, 0, 1.0);
         if (isTarget || rk.targetId === null) {
-          // Final detonation on 1st-place / top-ranked rival!
           exploded = true;
+          if (this.isMultiplayer && !r.isAI) {
+            if (rk.ownerId === this.playerId) this.callbacks.onEmitHit?.(r.id, 'rocket', rk.eventId);
+            break;
+          }
           this.spawnBlast(rPos, 6.8, 0.62, 0xff9f38);
           this.spawnBlast({ x: rPos.x, y: rPos.y + 0.55, z: rPos.z }, 4.6, 0.44, 0xfef08a);
           this.spawnSmokePuff(rPos, 2.4, 5, 0x475569);
@@ -4934,11 +5382,7 @@ export class GameEngine {
           this.spawnBurst(rPos, 0xfef08a, 14);
           this.spawnShockwave(rPos, 0xf97316, 11.5, 0.58);
           this.spawnShockwave(rPos, 0xfef08a, 6.5, 0.4);
-          if (this.isMultiplayer && !r.isAI) {
-            if (rk.ownerId === this.playerId) {
-              this.callbacks.onEmitHit?.(r.id, 'rocket', rk.eventId);
-            }
-          } else {
+          {
             const out = applyRocketFlip(r, true);
             const owner = this.racers.find((o) => o.id === rk.ownerId);
             this.replayRecorder.recordEvent({
@@ -4966,7 +5410,7 @@ export class GameEngine {
               if (owner) owner.hitsLanded++;
               this.audio.playImpact('rocket', r.isPlayer ? undefined : rPos);
               if (owner?.isPlayer) {
-                this.showBanner('1ST PLACE BLASTED!', 'boost', 1.3);
+                this.showBanner('ROCKET HIT!', 'boost', 1.3);
               }
               if (r.isPlayer) {
                 this.trauma = Math.min(1, this.trauma + 0.72);
@@ -4978,69 +5422,21 @@ export class GameEngine {
             }
           }
           break;
-        } else if (!rk.flippedIds.has(r.id)) {
-          // Pierce straight through intermediate karts, flipping them violently into the air!
-          rk.flippedIds.add(r.id);
-          this.spawnBlast(rPos, 4.4, 0.45, 0xffa64d);
-          this.spawnSmokePuff(rPos, 1.7, 2, 0x64748b);
-          this.spawnBurst(rPos, 0xf97316, 16);
-          this.spawnBurst(rPos, 0xfef08a, 8);
-          this.spawnShockwave(rPos, 0xf97316, 6.0, 0.38);
-          if (this.isMultiplayer && !r.isAI) {
-            if (rk.ownerId === this.playerId) {
-              this.callbacks.onEmitHit?.(r.id, 'rocket', `${rk.eventId}-flip-${r.id}`);
-            }
-          } else {
-            const out = applyRocketFlip(r, false);
-            const owner = this.racers.find((o) => o.id === rk.ownerId);
-            this.replayRecorder.recordEvent({
-              t: this.raceTime,
-              kind: 'impact',
-              impactKind: 'rocket',
-              eventId: rk.eventId,
-              ownerId: rk.ownerId,
-              victimId: r.id,
-              s: r.s,
-              lat: r.lat,
-              color: 0xf97316,
-              blocked: out !== 'hit',
-              intermediate: true,
-            });
-            this.recordCombatBroadcast({
-              id: `${rk.eventId}-path-${r.id}`,
-              attacker: owner,
-              victim: r,
-              source: 'rocket',
-              verb: formatImpactVerb('rocket', out),
-              tone: out === 'hit' ? 'hit' : 'blocked',
-            });
-            if (out === 'hit') {
-              if (owner) owner.hitsLanded++;
-              this.audio.playImpact('rocket', r.isPlayer ? undefined : rPos);
-              if (r.isPlayer) {
-                this.trauma = Math.min(1, this.trauma + 0.56);
-                this.hitstopTimer = 0.035;
-                this.showBanner('FLIPPED!', 'hit', 1.15);
-              }
-              this.triggerVoice(owner, 'taunt');
-              this.triggerVoice(r, 'hit');
-            }
-          }
         }
       }
-      if (exploded) {
-        this.audio.stopMissileScreech(rk.eventId);
-        this.scene.remove(rk.mesh);
-        disposeObject3D(rk.mesh);
-        this.rockets.splice(i, 1);
-      }
+      if (exploded) this.removeMissile(rk);
     }
 
-      // Active Road Traps (Oil Slicks, Cryo Ice Patches, Plasma Mines, Caltrops, Napalm)
-      for (let i = this.oils.length - 1; i >= 0; i--) {
+    // Active road traps
+    for (let i = this.oils.length - 1; i >= 0; i--) {
       const ol = this.oils[i];
       ol.ttl -= dt;
       ol.age += dt;
+      if (ol.kind === 'napalm' && !this.comfort.reducedMotion) {
+        for (let j = 1; j < ol.mesh.children.length; j++) {
+          ol.mesh.children[j].scale.y = .77 + .32 * Math.sin(ol.age * 16 + j * 2.8);
+        }
+      }
       if (ol.kind === 'mine') {
         if (ol.pulseCore) {
           const pulse = 0.8 + Math.sin(ol.age * 9.5) * 0.5;
@@ -5058,10 +5454,10 @@ export class GameEngine {
       let remove = ol.ttl <= 0;
       const hitRadius = ol.kind === 'mine' ? 2.5 : 2.2;
       for (const r of this.racers) {
-        if (r.id === ol.ownerId && ol.ttl > (ol.kind === 'mine' ? 20.6 : 16.8)) continue;
+        if (remove || r.id === ol.ownerId || r.finished || r.crash || r.phaseTimer) continue;
         if (Math.abs(r.s - ol.s) < hitRadius && Math.abs(r.lat - ol.lat) < hitRadius) {
           if (this.isMultiplayer && !r.isAI) {
-            if (r.isPlayer) {
+            if (ol.ownerId === this.playerId) {
               this.callbacks.onEmitHit?.(r.id, ol.kind, ol.eventId);
               remove = true;
             }
@@ -5303,17 +5699,14 @@ export class GameEngine {
       const events = this.mode === 'replay' ? this.lastReplay?.gestures ?? [] : this.driverDirector.events;
       animateDriver(rig, r, now, DriverDirector.active(events, r.id, now), this.comfort.reducedMotion);
 
-      // Rear tire / hover-thruster drift smoke & spark juice when carving hard corners or drifting
-      if ((this.mode === 'playing' || this.mode === 'replay') && r.driftIntensity > 0.3 && r.speed > 20) {
-        this.driftSmokeAccum += dt;
-        if (this.driftSmokeAccum >= 0.065 || r.isPlayer) {
-          this.driftSmokeAccum = 0;
+      // Rear tire or thruster smoke on hard corners
+      if ((this.mode === 'playing' || this.mode === 'replay') && r.cornerIntensity > 0.3 && r.speed > 20) {
+        this.cornerSmokeAccum += dt;
+        if (this.cornerSmokeAccum >= 0.065 || r.isPlayer) {
+          this.cornerSmokeAccum = 0;
           const smokeLeft = roadToWorld(r.s - 1.05, r.lat - 0.85, 0.22 + hoverHeight);
           const smokeRight = roadToWorld(r.s - 1.05, r.lat + 0.85, 0.22 + hoverHeight);
-          this.spawnSmokePuff(r.steer > 0 ? smokeLeft : smokeRight, 0.65 + r.driftIntensity * 0.35, 1, 0xe2e8f0);
-          if (r.driftIntensity > 0.72) {
-            this.spawnBurst(r.steer > 0 ? smokeLeft : smokeRight, r.driftCharge > 0.7 ? 0x38bdf8 : 0xf59e0b, 1);
-          }
+          this.spawnSmokePuff(r.steer > 0 ? smokeLeft : smokeRight, 0.65 + r.cornerIntensity * 0.35, 1, 0xe2e8f0);
         }
       }
 
@@ -5331,7 +5724,7 @@ export class GameEngine {
       rig.discharge.mesh.position.y = effectLiftY;
       rig.shield.update(r.shieldTimer, r.hitFlashTimer, now, this.comfort.reducedMotion);
       rig.discharge.update(r.empFlashTimer, this.comfort.reducedMotion);
-      rig.vulcanMesh.visible = r.gatlingTimer > 0 && !r.crash;
+      rig.vulcanMesh.visible = (r.gatlingTimer > 0 || !!this.tactics.find(r.id, 'burst')) && !r.crash;
       if (rig.vulcanMesh.visible) {
         const shot = this.mode !== 'replay' && (r.isAI || r.isPlayer) ? 1 - r.gatlingFireAccum / 0.16 : (now / 0.16) % 1;
         rig.vulcanMesh.position.z = 0.06 * (1 - shot) ** 3;
@@ -5345,9 +5738,13 @@ export class GameEngine {
         }
       }
       rig.ramPlowMesh.visible = r.ramPlowTimer > 0;
-      if (r.napalmTimer > 0 && Math.random() < 0.65) {
-        const tailPos = roadToWorld(r.s - 1.6, r.lat, 0.48 + hoverHeight);
-        this.spawnBurst(tailPos, 0xf97316, 2);
+      if (r.napalmTimer > 0 && !r.crash && dt > 0 && !this.comfort.reducedMotion &&
+          Math.floor(now * 18) !== Math.floor((now - dt) * 18)) {
+        for (const side of [-.68, .68]) {
+          const jet = this.racerWorldPos(r, -2.1, side, .54);
+          this.spawnBlast(jet, 1.8, .21, 0xff8a22, this.textures.rocketFlameMap);
+          this.spawnBurst(jet, 0xffb632, 2);
+        }
       }
 
       // Rear tandem gunner visibly carries & swings the held weapon prop in-hand
@@ -5358,7 +5755,7 @@ export class GameEngine {
         prop.visible = show;
         if (show) {
           prop.position.set(0, 0, 0);
-          prop.rotation.y = wKey === 'oil' || wKey === 'ice' || wKey === 'mine' ? Math.PI : 0;
+          prop.rotation.y = wKey === 'oil' ? Math.PI : 0;
         }
       });
 
@@ -5771,21 +6168,10 @@ export class GameEngine {
   private emitHud(): void {
     const player = this.racers.find((r) => r.isPlayer) ?? this.racers[0];
     const def = getCharacter(player?.customization.characterId ?? this.customization.characterId);
-    const abilityActiveLabel = player
-      ? player.gatlingTimer > 0
-        ? 'TWIN VULCAN'
-        : player.ramPlowTimer > 0
-          ? 'DREADNOUGHT WEDGE'
-          : player.phaseTimer > 0
-            ? 'CALTROP PHASE'
-            : player.harpoonTimer > 0
-              ? 'WINCH HARPOON'
-              : player.napalmTimer > 0
-                ? 'SCORCH NAPALM'
-                : player.shieldTimer > 0
-                  ? 'AEGIS SHIELD'
-                  : null
-      : null;
+    const active = player && (player.gatlingTimer || player.ramPlowTimer || player.phaseTimer ||
+      player.harpoonTimer || player.napalmTimer);
+    const abilityActiveLabel = active ? def.abilityName.toUpperCase() : null;
+    const itemStatus = !player?.heldWeapon && player?.shieldTimer ? 'SHIELDED' : undefined;
 
     const standings = [...this.racers]
       .sort((a, b) => a.rank - b.rank)
@@ -5822,7 +6208,7 @@ export class GameEngine {
       heldWeapon: player?.heldWeapon ?? null,
       abilityCooldown: player?.abilityCooldown ?? 0,
       abilityMaxCooldown: def.abilityCooldown,
-      abilityActiveLabel,
+      abilityActiveLabel, itemStatus,
       abilityCue: this.abilityCue,
       topSpeedKmh: player?.topSpeedKmh ?? 0,
       hitsLanded: player?.hitsLanded ?? 0,
@@ -5836,7 +6222,6 @@ export class GameEngine {
         return event?.kind === 'angry' ? '#!@%' : null;
       })(),
       voiceCallout: this.activeVoiceCallout,
-      driftCharge: player?.driftCharge ?? 0,
       boosting: !!player && (player.boostTimer > 0 || player.napalmTimer > 0 || player.ramPlowTimer > 0),
       cameraStyle: this.cameraStyle,
       isMultiplayer: this.isMultiplayer,
@@ -5971,6 +6356,7 @@ export class GameEngine {
             trimStyle: 'stripe',
           },
           {
+            combatProps: this.textures.combatProps,
             carbonMap: this.textures.carbonMap,
             tireTreadMap: this.textures.tireTreadMap,
             suitFabricMap: this.textures.suitFabricMap,
@@ -6064,8 +6450,14 @@ export class GameEngine {
     // Put active world first so it captures instantaneously with zero extra build
     queue.sort((a, b) => (a === this.currentMapId ? -1 : b === this.currentMapId ? 1 : 0));
 
-    const step = () => {
+    const step = async () => {
       if (cancelled || this.destroyed || queue.length === 0) return;
+      if (['playing', 'countdown', 'intro'].includes(this.mode)) {
+        timerId = window.setTimeout(step, 350);
+        return;
+      }
+      await this.textures.treeLibrary.prepare(queue[0]);
+      if (cancelled || this.destroyed) return;
       if (['playing', 'countdown', 'intro'].includes(this.mode)) {
         timerId = window.setTimeout(step, 350);
         return;
@@ -6124,6 +6516,8 @@ export class GameEngine {
     this.particleGeo.dispose();
     this.particleMat.dispose();
     this.world.dispose();
+    this.rounds.dispose();
+    this.tactics.dispose();
     this.textures.dispose();
     this.pmremCache.forEach((tex) => tex.dispose());
     this.pmremCache.clear();

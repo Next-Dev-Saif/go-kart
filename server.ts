@@ -7,6 +7,11 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  acceptFlight,
+  acceptTactic,
+  validRound,
+  deflectProjectile,
+  interceptMissile,
   buildRankings,
   createRoom,
   generateRoomCode,
@@ -106,6 +111,9 @@ function startRoomCountdown(room: ServerRoom): void {
   room.raceStartAt = startAt;
   room.mapId ??= pickRandomMapId();
   room.processedEvents.clear();
+  room.flights.clear();
+  room.tactics.clear();
+  room.missiles.clear();
   for (const p of room.players.values()) {
     p.finished = false;
     p.finishTime = null;
@@ -274,6 +282,21 @@ wss.on('connection', (ws) => {
       case 'race:state': {
         if (!conn.roomCode) return;
         const safeState = { ...msg.state, id: playerId };
+        const room = rooms.get(conn.roomCode);
+        if (room && Number.isFinite(safeState.s) && Number.isFinite(safeState.lat)) {
+          for (const { shot } of room.tactics.values()) {
+            if (shot.ownerId === playerId && shot.move === 'plate') {
+              shot.s = safeState.s;
+              shot.lat = safeState.lat;
+            }
+          }
+          for (const shot of room.flights.values()) {
+            if (shot.owner === playerId && shot.move === 'interceptor') {
+              shot.s = safeState.s;
+              shot.lat = safeState.lat;
+            }
+          }
+        }
         broadcast(conn.roomCode, { type: 'race:state', state: safeState }, playerId);
         break;
       }
@@ -282,6 +305,27 @@ wss.on('connection', (ws) => {
         if (!conn.roomCode) return;
         const room = rooms.get(conn.roomCode);
         if (!room) return;
+        if (!msg.event || room.processedEvents.has(msg.event.eventId)) return;
+        const now = (Date.now() - (room.raceStartAt ?? Date.now())) / 1000;
+        if (msg.event.action && msg.event.kind !== 'tactic' || msg.event.flight && msg.event.kind !== 'flight') return;
+        if (msg.event.round && msg.event.kind !== 'round') return;
+        if (msg.event.kind === 'round') {
+          if (room.phase !== 'racing' || !room.players.has(playerId) || !validRound(msg.event, playerId)) return;
+        } else if (msg.event.kind === 'ability') {
+          if (room.phase !== 'racing' || !room.players.has(playerId) ||
+              ![msg.event.s, msg.event.lat, msg.event.latVel ?? 0].every(Number.isFinite) ||
+              Math.abs(msg.event.latVel ?? 0) > 14 || Math.abs(msg.event.lat) > 9) return;
+        } else if (msg.event.kind === 'flight') {
+          if (!acceptFlight(room, playerId, msg.event, now)) return;
+        } else if (msg.event.kind === 'tactic') {
+          if (!acceptTactic(room, playerId, msg.event, now)) return;
+        } else if (msg.event.kind === 'rocket') {
+          const { eventId, targetId } = msg.event;
+          if (room.phase !== 'racing' || typeof eventId !== 'string' || eventId.length > 120 ||
+              !eventId.startsWith('wp-' + playerId + '-rocket-') || (targetId && !room.players.has(targetId))) return;
+          for (const [id, shot] of room.missiles) if (now - shot.at > 19) room.missiles.delete(id);
+          room.missiles.set(eventId, { owner: playerId, target: targetId, at: now });
+        }
         if (!recordEventIdempotent(room, msg.event.eventId)) return;
         broadcast(conn.roomCode, {
           type: 'race:event',
@@ -306,7 +350,39 @@ wss.on('connection', (ws) => {
         if (!conn.roomCode) return;
         const room = rooms.get(conn.roomCode);
         if (!room) return;
+        if (msg.kind === 'sawblade' && typeof msg.eventId === 'string') {
+          const suffix = '-return-' + msg.targetId;
+          if (msg.eventId.endsWith(suffix)) {
+            const id = msg.eventId.slice(0, -suffix.length);
+            const flight = room.flights.get(id);
+            if (!flight?.banked || flight.owner !== playerId || room.processedEvents.has('hit:' + msg.eventId + ':' + msg.targetId)) return;
+            const now = (Date.now() - (room.raceStartAt ?? Date.now())) / 1000;
+            const save = deflectProjectile(room, msg.targetId, id, now);
+            if (save) {
+              room.flights.delete(id);
+              broadcast(conn.roomCode, { type: 'race:event', event: save });
+              return;
+            }
+          }
+        }
+        if (msg.kind === 'rocket') {
+          const rocket = room.missiles.get(msg.eventId);
+          if (!rocket || rocket.owner !== playerId || !room.players.has(msg.targetId) ||
+              (rocket.target && rocket.target !== msg.targetId)) return;
+          room.missiles.delete(msg.eventId);
+          room.tactics.delete(msg.eventId);
+        }
         if (!recordEventIdempotent(room, `hit:${msg.eventId}:${msg.targetId}`)) return;
+        if (msg.kind === 'rocket' && typeof msg.eventId === 'string') {
+          if (!recordEventIdempotent(room, 'terminal:' + msg.eventId)) return;
+          const now = (Date.now() - (room.raceStartAt ?? Date.now())) / 1000;
+          const save = interceptMissile(room, msg.targetId, msg.eventId, now)
+            ?? deflectProjectile(room, msg.targetId, msg.eventId, now);
+          if (save) {
+            broadcast(conn.roomCode, { type: 'race:event', event: save });
+            return;
+          }
+        }
         broadcast(conn.roomCode, {
           type: 'race:hit',
           targetId: msg.targetId,

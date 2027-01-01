@@ -32,9 +32,7 @@ export interface RacerEntity {
   headingOffset: number;
   bodyRoll: number;
   bodyPitch: number;
-  isDrifting: boolean;
-  driftIntensity: number;
-  driftCharge: number;
+  cornerIntensity: number;
   prevSpeed: number;
   prevLatVel: number;
   distanceTraveled: number;
@@ -46,6 +44,10 @@ export interface RacerEntity {
   flipDuration: number;
   boostTimer: number;
   boostPower: number;
+  discDrag: number;
+  frostGrip: number;
+  cleanseTimer: number;
+  nitroReserve: boolean;
   shieldTimer: number;
   phaseTimer: number;
   gatlingTimer: number;
@@ -83,7 +85,6 @@ export interface ControlInput {
   brake: boolean;
   left: boolean;
   right: boolean;
-  drift: boolean;
 }
 
 export function createRacerEntity(params: {
@@ -115,9 +116,7 @@ export function createRacerEntity(params: {
     headingOffset: 0,
     bodyRoll: 0,
     bodyPitch: 0,
-    isDrifting: false,
-    driftIntensity: 0,
-    driftCharge: 0,
+    cornerIntensity: 0,
     prevSpeed: 0,
     prevLatVel: 0,
     distanceTraveled: 0,
@@ -127,6 +126,10 @@ export function createRacerEntity(params: {
     flipDuration: 0.9,
     boostTimer: 0,
     boostPower: 0,
+    discDrag: 0,
+    frostGrip: 0,
+    cleanseTimer: 0,
+    nitroReserve: false,
     shieldTimer: 0,
     phaseTimer: 0,
     gatlingTimer: 0,
@@ -161,7 +164,7 @@ export function stepRacerPhysics(
   input: ControlInput,
   dt: number,
   raceTime: number,
-): { hitWall: boolean; finishedNow: boolean; driftBoostTriggered: boolean; respawnedNow: boolean } {
+): { hitWall: boolean; finishedNow: boolean; respawnedNow: boolean } {
   const clampedDt = Math.min(0.05, Math.max(0, dt));
   const stats = computeKartStats(racer.customization);
   const sample = sampleTrack(racer.s);
@@ -172,6 +175,9 @@ export function stepRacerPhysics(
   racer.abilityCooldown = Math.max(0, racer.abilityCooldown - clampedDt);
   racer.flipTimer = Math.max(0, racer.flipTimer - clampedDt);
   racer.boostTimer = Math.max(0, racer.boostTimer - clampedDt);
+  racer.cleanseTimer = Math.max(0, racer.cleanseTimer - clampedDt);
+  racer.frostGrip = Math.max(0, racer.frostGrip - clampedDt);
+  racer.discDrag = Math.max(0, racer.discDrag - clampedDt);
   racer.shieldTimer = Math.max(0, racer.shieldTimer - clampedDt);
   racer.phaseTimer = Math.max(0, racer.phaseTimer - clampedDt);
   racer.gatlingTimer = Math.max(0, racer.gatlingTimer - clampedDt);
@@ -194,8 +200,7 @@ export function stepRacerPhysics(
     racer.s += racer.speed * clampedDt;
     racer.distanceTraveled += racer.speed * clampedDt;
     racer.spinTimer = Math.max(0, racer.spinTimer - clampedDt);
-    racer.latVel = racer.steer = racer.driftIntensity = racer.driftCharge = 0;
-    racer.isDrifting = false;
+    racer.latVel = racer.steer = racer.cornerIntensity = 0;
     if (racer.crash.age >= duration) {
       racer.crash = null;
       racer.lat = Math.max(-WALL_HALF_WIDTH + 2, Math.min(WALL_HALF_WIDTH - 2, racer.lat));
@@ -204,9 +209,9 @@ export function stepRacerPhysics(
       if (racer.speed < profile.respawnSpeed) racer.speed = profile.respawnSpeed;
       racer.shieldTimer = RESPAWN_SHIELD_SECONDS;
       racer.invulnTimer = 0.5;
-      return { hitWall: false, finishedNow: false, driftBoostTriggered: false, respawnedNow: true };
+      return { hitWall: false, finishedNow: false, respawnedNow: true };
     }
-    return { hitWall: false, finishedNow: false, driftBoostTriggered: false, respawnedNow: false };
+    return { hitWall: false, finishedNow: false, respawnedNow: false };
   }
 
   // Snappy progressive steering — faster return/counter-steer snap than initial turn-in
@@ -236,22 +241,18 @@ export function stepRacerPhysics(
   else if (racer.phaseTimer > 0) maxSpeed += 4.4;
   else if (racer.gatlingTimer > 0) maxSpeed += 3.5;
 
-  let driftBoostTriggered = false;
+  if (racer.discDrag > 0) maxSpeed *= .76;
 
   if (racer.spinTimer > 0) {
     racer.spinTimer = Math.max(0, racer.spinTimer - clampedDt);
     racer.speed = Math.max(6, racer.speed - 22 * clampedDt);
     racer.latVel *= Math.exp(-5 * clampedDt);
-    racer.isDrifting = false;
-    racer.driftIntensity += (0 - racer.driftIntensity) * (1 - Math.exp(-10 * clampedDt));
-    racer.driftCharge = 0;
+    racer.cornerIntensity += (0 - racer.cornerIntensity) * (1 - Math.exp(-10 * clampedDt));
   } else if (racer.finished) {
     // Gentle coast-down after finish line
     racer.speed = Math.max(0, racer.speed - 11 * clampedDt);
     racer.latVel *= Math.exp(-6 * clampedDt);
-    racer.isDrifting = false;
-    racer.driftIntensity += (0 - racer.driftIntensity) * (1 - Math.exp(-8 * clampedDt));
-    racer.driftCharge = 0;
+    racer.cornerIntensity += (0 - racer.cornerIntensity) * (1 - Math.exp(-8 * clampedDt));
   } else {
     // Normal driving acceleration + terrain slope gravity
     if (input.throttle || isBoosting) {
@@ -264,49 +265,34 @@ export function stepRacerPhysics(
       racer.speed += (slopeAssist * 0.35 - 5.5) * clampedDt;
     }
 
-    // Engage dynamic drift either explicitly (drift key) OR automatically when carving hard at speed
-    const manualDrift = input.drift && racer.speed > 18 && Math.abs(racer.steer) > 0.25;
-    const autoCarveDrift = racer.speed > 26 && Math.abs(racer.steer) > 0.62;
-    racer.isDrifting = manualDrift || autoCarveDrift;
-    const targetDrift = manualDrift ? 1.0 : autoCarveDrift ? 0.62 : 0;
-    racer.driftIntensity +=
-      (targetDrift - racer.driftIntensity) * (1 - Math.exp(-(targetDrift > racer.driftIntensity ? 6.5 : 8.5) * clampedDt));
+    // Preserve the normal high-speed cornering response.
+    const cornering = racer.speed > 26 && Math.abs(racer.steer) > .62;
+    const targetLean = cornering ? .62 : 0;
+    racer.cornerIntensity += (targetLean - racer.cornerIntensity) *
+      (1 - Math.exp(-(targetLean > racer.cornerIntensity ? 6.5 : 8.5) * clampedDt));
 
-    if (manualDrift) {
-      racer.driftCharge = Math.min(1.5, racer.driftCharge + clampedDt);
-    } else if (racer.driftCharge >= 0.72) {
-      // Crisp mini-turbo release on straightening out from a held drift
-      racer.boostTimer = Math.max(racer.boostTimer, 0.85);
-      racer.boostPower = Math.max(racer.boostPower, 10.5);
-      racer.driftCharge = 0;
-      driftBoostTriggered = true;
-    } else {
-      racer.driftCharge = Math.max(0, racer.driftCharge - clampedDt * 2.5);
-    }
-
-    // Drift slows slightly less on tight curves while tightening turn bite
-    const dragFactor = manualDrift ? 0.992 : 0.998;
     if (racer.speed > maxSpeed) {
       racer.speed += (maxSpeed - racer.speed) * (1 - Math.exp(-4.5 * clampedDt));
     } else {
-      racer.speed *= Math.pow(dragFactor, clampedDt * 60);
+      racer.speed *= Math.pow(.998, clampedDt * 60);
     }
     racer.speed = Math.max(0, racer.speed);
 
     // Steering lateral velocity + speed-sensitive grip curve & centrifugal force
     const speedRatio = Math.min(1, racer.speed / 24);
     const highSpeedAuthority = 1.0 + Math.max(0, Math.min(0.12, (racer.speed - 28) / 120));
-    const driftMultiplier = 1.0 + racer.driftIntensity * 0.36;
-    const gripBonus = racer.ramPlowTimer > 0 || racer.phaseTimer > 0 ? 1.15 : 1.0;
+    const cornerMultiplier = 1.0 + racer.cornerIntensity * 0.36;
+    // Frost weakens cornering while leaving a straight-line recovery available.
+    const gripBonus = racer.frostGrip > 0 ? .68 : 1;
     const desiredLatVel =
       racer.steer *
       (10.8 + stats.handlingRate * 3.4) *
       speedRatio *
       highSpeedAuthority *
-      driftMultiplier *
+      cornerMultiplier *
       gripBonus;
     // Lower lateral damping during slides lets tail kick & glide smoothly
-    const grip = (manualDrift ? 5.6 : autoCarveDrift ? 7.8 : 10.8) * gripBonus;
+    const grip = (cornering ? 7.8 : 10.8) * gripBonus;
     racer.latVel += (desiredLatVel - racer.latVel) * (1 - Math.exp(-grip * clampedDt));
 
     // Centrifugal outward push on sharper corners so turns feel weighty & physical
@@ -319,10 +305,10 @@ export function stepRacerPhysics(
   racer.distanceTraveled += racer.speed * clampedDt;
   racer.lat += racer.latVel * clampedDt;
 
-  // Dynamic visual yaw slip angle — pronounced 3D rear swing when carving & drifting corners
+  // Dynamic visual yaw slip angle — pronounced 3D rear swing when cornering
   const speedYawFactor = Math.min(1, racer.speed / 20);
   const lateralSlip = Math.max(-0.22, Math.min(0.22, -racer.latVel * 0.011));
-  const steerYaw = -racer.steer * (0.24 + racer.driftIntensity * 0.17) * speedYawFactor;
+  const steerYaw = -racer.steer * (0.24 + racer.cornerIntensity * 0.17) * speedYawFactor;
   const targetHeading = Math.max(-0.52, Math.min(0.52, steerYaw + lateralSlip * 0.45));
   racer.headingOffset += (targetHeading - racer.headingOffset) * (1 - Math.exp(-9.5 * clampedDt));
 
@@ -365,7 +351,7 @@ export function stepRacerPhysics(
     finishedNow = true;
   }
 
-  return { hitWall, finishedNow, driftBoostTriggered, respawnedNow: false };
+  return { hitWall, finishedNow, respawnedNow: false };
 }
 
 export function applyHitToRacer(
@@ -428,6 +414,7 @@ export interface LoftedRocketStepInput {
   cruiseAlt: number;
   cruiseSpeed: number;
   targetS: number | null;
+  minimumDiveTime?: boolean;
   targetLat: number | null;
   dt: number;
   wallHalfWidth: number;
@@ -479,7 +466,8 @@ export function stepLoftedRocketFlight(input: LoftedRocketStepInput): LoftedRock
       const distAhead = Math.max(0, input.targetS - input.s);
       const diveWindow = 95;
       if (distAhead <= diveWindow) {
-        const diveU = Math.max(0, Math.min(1, 1 - distAhead / diveWindow));
+        const timeLimit = input.minimumDiveTime ? Math.min(1, (nextAge - .85) / .30) : 1;
+        const diveU = Math.max(0, Math.min(timeLimit, 1 - distAhead / diveWindow));
         const diveEase = diveU * diveU * (3 - 2 * diveU);
         nextY = input.cruiseAlt + (targetY - input.cruiseAlt) * diveEase;
         pitchAngle = -0.68 * Math.sin(diveU * Math.PI * 0.5);
@@ -493,7 +481,10 @@ export function stepLoftedRocketFlight(input: LoftedRocketStepInput): LoftedRock
     }
   }
 
-  const nextS = input.s + speed * dt;
+  // At point-blank range keep the missile above the moving kart until the dive is readable.
+  const nextS = input.minimumDiveTime && input.targetS !== null && nextAge < 1.15
+    ? Math.max(input.s, Math.min(input.targetS, input.s + speed * dt))
+    : input.s + speed * dt;
   let nextLat = input.lat;
   if (input.targetLat !== null && (input.targetS === null || input.targetS > input.s - 2)) {
     nextLat += (input.targetLat - nextLat) * (1 - Math.exp(-12 * dt));
@@ -634,4 +625,23 @@ export function resolveKartCollisions(racers: RacerEntity[]): KartCollisionPair[
 export function getProgressPercent(s: number): number {
   const pct = ((s - START_S) / Math.max(1, FINISH_S - START_S)) * 100;
   return Math.max(0, Math.min(100, pct));
+}
+
+/** Disc drag preserves steering and honors the same defenses as other projectiles. */
+export function applyDiscDrag(target: RacerEntity) {
+  if (target.finished || target.crash || target.invulnTimer > 0 || target.ramPlowTimer > 0) return 'blocked';
+  if (target.phaseTimer > 0) return 'phased';
+  if (target.shieldTimer > 0) {
+    target.shieldTimer = 0;
+    target.invulnTimer = .55;
+    return 'blocked';
+  }
+  if (target.cleanseTimer > 0) {
+    target.cleanseTimer = 0;
+    return 'blocked';
+  }
+  target.speed *= .76;
+  target.discDrag = 1.15;
+  target.hitFlashTimer = .22;
+  return 'hit';
 }

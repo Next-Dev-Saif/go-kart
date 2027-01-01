@@ -48,7 +48,6 @@ const INITIAL_HUD: HudSnapshot = {
   focusQuality: 'balanced',
   driverReaction: null,
   voiceCallout: null,
-  driftCharge: 0,
   boosting: false,
   cameraStyle: 'chase',
   isMultiplayer: false,
@@ -236,7 +235,7 @@ export default function App() {
       onRemoteState: (st) => engine.applyRemoteState(st),
       onHazardEvent: (ev) => engine.applyRemoteHazardEvent(ev),
       onCratePickup: (idx, _owner, respawnAt) => engine.applyRemoteCratePickup(idx, respawnAt),
-      onHit: (targetId, kind, _eventId, ownerId) => engine.applyRemoteHit(targetId, kind, ownerId),
+      onHit: (targetId, kind, eventId, ownerId) => engine.applyRemoteHit(targetId, kind, ownerId, eventId),
     });
 
     // Support ?autostart=1&map=cyberpunk|volcano|ice|pinecrest to start the selected race from the grid

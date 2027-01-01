@@ -1,9 +1,15 @@
+import { CombatProps } from './combatProps';
+import { TreeLibrary } from './biomeTrees';
 import * as THREE from 'three';
 import { createAbilityTextures } from './abilityEffects';
 import { createWeaponTextures } from './weaponTextures';
-import { CHARACTERS, type CharacterDef } from './catalog';
+import { GreeterLibrary } from './tracksideCrowd';
+import { createBannerAtlasTexture } from './tracksideSigns';
 
 export interface ProceduralTexturePack {
+  treeLibrary: TreeLibrary;
+  combatProps: CombatProps;
+  greeters: GreeterLibrary;
   asphaltMap: THREE.Texture;
   asphaltNormal: THREE.Texture;
   asphaltRough: THREE.Texture;
@@ -21,10 +27,6 @@ export interface ProceduralTexturePack {
   curbMap: THREE.CanvasTexture;
   woodMap: THREE.CanvasTexture;
   woodBump: THREE.CanvasTexture;
-  pineFoliageMap: THREE.Texture;
-  barkMap: THREE.CanvasTexture;
-  needleBranchMap: THREE.CanvasTexture;
-  blossomBranchMap: THREE.CanvasTexture;
   carbonMap: THREE.Texture;
   tireTreadMap: THREE.Texture;
   suitFabricMap: THREE.Texture;
@@ -53,9 +55,7 @@ export interface ProceduralTexturePack {
   dispose: () => void;
 }
 
-export const BANNER_ATLAS_COLS = 2;
-export const BANNER_ATLAS_ROWS = 5;
-export const BANNER_SLOT_COUNT = BANNER_ATLAS_COLS * BANNER_ATLAS_ROWS;
+
 
 const ASPHALT_URL = '/materials/asphalt_04_Diffuse.jpg';
 const ROCK_URL = '/materials/rock_face_Diffuse.jpg';
@@ -259,6 +259,9 @@ function loadBorderKeyedOilTexture(
 export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager = new THREE.LoadingManager()): ProceduralTexturePack {
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const loader = new THREE.TextureLoader(manager);
+  const treeLibrary = new TreeLibrary();
+  const combatProps = new CombatProps(manager);
+  const greeters = new GreeterLibrary(manager);
 
   // Photorealistic generated seamless PBR albedo tiles
   const asphaltMap = loader.load(ASPHALT_URL);
@@ -331,115 +334,6 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager 
   }
   const woodMap = configure(new THREE.CanvasTexture(wc), maxAniso, true, 1, 1) as THREE.CanvasTexture;
   const woodBump = configure(new THREE.CanvasTexture(wbc), maxAniso, false, 1, 1) as THREE.CanvasTexture;
-
-  // 5. Realistic Alpine Pine Foliage Texture
-  const [pfc, pfctx] = makeCanvas(256, 256);
-  const randP = mulberry32(555);
-  pfctx.fillStyle = '#182e1e';
-  pfctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4200; i++) {
-    const x = randP() * 256;
-    const y = randP() * 256;
-    const len = 4 + randP() * 10;
-    const ang = -Math.PI * 0.5 + (randP() - 0.5) * 1.4;
-    const l = 18 + Math.floor(randP() * 34);
-    pfctx.strokeStyle = `rgb(${Math.floor(l * 0.62)},${l + 14},${Math.floor(l * 0.55)})`;
-    pfctx.lineWidth = 1.6;
-    pfctx.beginPath();
-    pfctx.moveTo(x, y);
-    pfctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    pfctx.stroke();
-  }
-  const pineFoliageMap = configure(new THREE.CanvasTexture(pfc), maxAniso, true, 2, 2) as THREE.CanvasTexture;
-
-  // 5b. Furrowed Organic Bark Texture (for tree trunks across biomes)
-  const [bkc, bkctx] = makeCanvas(256, 256);
-  const randBk = mulberry32(612);
-  bkctx.fillStyle = '#3b291c';
-  bkctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 680; i++) {
-    const x = randBk() * 256;
-    const y = randBk() * 256;
-    const w = 1.5 + randBk() * 4.5;
-    const h = 18 + randBk() * 54;
-    const l = Math.floor((randBk() - 0.5) * 32);
-    bkctx.fillStyle = `rgb(${56 + l},${40 + Math.floor(l * 0.7)},${28 + Math.floor(l * 0.5)})`;
-    bkctx.fillRect(x, y, w, h);
-  }
-  for (let i = 0; i < 240; i++) {
-    bkctx.fillStyle = `rgba(18, 11, 6, ${0.22 + randBk() * 0.35})`;
-    bkctx.fillRect(randBk() * 256, randBk() * 256, 2, 20 + randBk() * 40);
-  }
-  const barkMap = configure(new THREE.CanvasTexture(bkc), maxAniso, true, 2, 3) as THREE.CanvasTexture;
-
-  // 5c. Crisp Alpha-Cutout Conifer Bough Card (multi-layered pine/hemlock needles)
-  const [nbc, nbctx] = makeCanvas(256, 256);
-  const randNb = mulberry32(719);
-  nbctx.clearRect(0, 0, 256, 256);
-  // Central woody stem branching outward
-  nbctx.strokeStyle = '#3a2718';
-  nbctx.lineWidth = 6;
-  nbctx.lineCap = 'round';
-  nbctx.beginPath();
-  nbctx.moveTo(128, 250);
-  nbctx.quadraticCurveTo(126, 130, 128, 18);
-  nbctx.stroke();
-  for (let side of [-1, 1]) {
-    for (let y = 218; y >= 50; y -= 28) {
-      const span = 34 + (y / 256) * 62;
-      nbctx.lineWidth = 3.5;
-      nbctx.beginPath();
-      nbctx.moveTo(128, y);
-      nbctx.quadraticCurveTo(128 + side * span * 0.55, y - 14, 128 + side * span, y - 36);
-      nbctx.stroke();
-      // Crisp pine needles fanning out around twigs
-      for (let k = 0; k < 56; k++) {
-        const t = k / 55;
-        const bx = 128 + side * span * t;
-        const by = y - 32 * t;
-        const len = 14 + randNb() * 14;
-        const ang = -Math.PI * 0.5 + side * (0.45 + randNb() * 0.75) + (randNb() - 0.5) * 0.4;
-        const shade = Math.floor(randNb() * 34);
-        nbctx.strokeStyle = `rgb(${24 + Math.floor(shade * 0.55)},${66 + shade},${28 + Math.floor(shade * 0.5)})`;
-        nbctx.lineWidth = 2.0;
-        nbctx.beginPath();
-        nbctx.moveTo(bx, by);
-        nbctx.lineTo(bx + Math.cos(ang) * len, by + Math.sin(ang) * len);
-        nbctx.stroke();
-      }
-      nbctx.strokeStyle = '#3a2718';
-    }
-  }
-  const needleBranchMap = new THREE.CanvasTexture(nbc);
-  needleBranchMap.colorSpace = THREE.SRGBColorSpace;
-  needleBranchMap.anisotropy = Math.min(16, maxAniso);
-
-  // 5d. Cyber Sakura / Illuminated Leaf Cluster Card (for Neo District trees)
-  const [bbc, bbctx] = makeCanvas(256, 256);
-  const randBb = mulberry32(821);
-  bbctx.clearRect(0, 0, 256, 256);
-  bbctx.strokeStyle = '#1e1b2e';
-  bbctx.lineWidth = 5;
-  bbctx.beginPath();
-  bbctx.moveTo(128, 248);
-  bbctx.quadraticCurveTo(118, 150, 134, 24);
-  bbctx.stroke();
-  for (let i = 0; i < 360; i++) {
-    const cx = 128 + (randBb() - 0.5) * 185;
-    const cy = 28 + randBb() * 185;
-    if (Math.hypot((cx - 128) * 0.9, cy - 118) > 96) continue;
-    const r = 4.5 + randBb() * 7;
-    bbctx.fillStyle =
-      randBb() > 0.24
-        ? `rgba(244, ${90 + Math.floor(randBb() * 70)}, ${182 + Math.floor(randBb() * 55)}, 0.96)`
-        : `rgba(56, 218, 248, 0.95)`;
-    bbctx.beginPath();
-    bbctx.ellipse(cx, cy, r * 1.25, r * 0.72, randBb() * Math.PI, 0, Math.PI * 2);
-    bbctx.fill();
-  }
-  const blossomBranchMap = new THREE.CanvasTexture(bbc);
-  blossomBranchMap.colorSpace = THREE.SRGBColorSpace;
-  blossomBranchMap.anisotropy = Math.min(16, maxAniso);
 
   // 6. Meadow Bump Map
   const [gbc, gbctx] = makeCanvas(256, 256);
@@ -639,10 +533,6 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager 
     curbMap,
     woodMap,
     woodBump,
-    pineFoliageMap,
-    barkMap,
-    needleBranchMap,
-    blossomBranchMap,
     carbonMap,
     tireTreadMap,
     suitFabricMap,
@@ -669,6 +559,9 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager 
   ];
 
   return {
+    treeLibrary,
+    combatProps,
+    greeters,
     abilityMaps,
     weaponMaps,
     asphaltMap,
@@ -688,10 +581,6 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager 
     curbMap,
     woodMap,
     woodBump,
-    pineFoliageMap,
-    barkMap,
-    needleBranchMap,
-    blossomBranchMap,
     carbonMap,
     tireTreadMap,
     suitFabricMap,
@@ -715,329 +604,13 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer, manager 
     electricArcMap,
     desertSandMap,
     airDeckMap,
-    dispose: () => all.forEach((t) => t.dispose()),
+    dispose: () => {
+      treeLibrary.dispose();
+      greeters.dispose();
+      combatProps.dispose();
+      all.forEach(t => t.dispose());
+    },
   };
-}
-
-function drawApexLogoMark(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(w / 96, h / 80);
-
-  ctx.fillStyle = '#20292d';
-  ctx.beginPath();
-  ctx.roundRect(0, 0, 96, 80, 16);
-  ctx.fill();
-
-  ctx.fillStyle = '#c6e3cf';
-  ctx.beginPath();
-  ctx.moveTo(8, 61);
-  ctx.lineTo(39, 14);
-  ctx.lineTo(56, 14);
-  ctx.lineTo(25, 61);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#f3c4b1';
-  ctx.beginPath();
-  ctx.moveTo(36, 61);
-  ctx.lineTo(55, 32);
-  ctx.lineTo(73, 32);
-  ctx.quadraticCurveTo(85, 32, 81, 42);
-  ctx.quadraticCurveTo(79, 48, 69, 52);
-  ctx.lineTo(80, 61);
-  ctx.lineTo(60, 61);
-  ctx.lineTo(49, 50);
-  ctx.lineTo(57, 40);
-  ctx.lineTo(56, 40);
-  ctx.lineTo(43, 61);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#bac9e8';
-  ctx.beginPath();
-  ctx.moveTo(12, 66);
-  ctx.lineTo(73, 66);
-  ctx.lineTo(68, 70);
-  ctx.lineTo(9, 70);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawCheckeredBar(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  cellSize: number,
-): void {
-  const cols = Math.ceil(w / cellSize);
-  const rows = Math.max(1, Math.round(h / cellSize));
-  const cw = w / cols;
-  const ch = h / rows;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      ctx.fillStyle = (r + c) % 2 === 0 ? '#f8fafc' : '#0f172a';
-      ctx.fillRect(x + c * cw, y + r * ch, cw + 0.5, ch + 0.5);
-    }
-  }
-}
-
-function drawDriverPortrait(
-  ctx: CanvasRenderingContext2D,
-  ch: CharacterDef,
-  x: number,
-  y: number,
-  size: number,
-): void {
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y, size, size, 12);
-  ctx.fillStyle = '#1e293b';
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = ch.accentColor;
-  ctx.stroke();
-  ctx.clip();
-
-  const grd = ctx.createRadialGradient(
-    x + size * 0.5,
-    y + size * 0.45,
-    4,
-    x + size * 0.5,
-    y + size * 0.5,
-    size * 0.65,
-  );
-  grd.addColorStop(0, ch.accentColor);
-  grd.addColorStop(1, '#0f172a');
-  ctx.globalAlpha = 0.28;
-  ctx.fillStyle = grd;
-  ctx.fillRect(x, y, size, size);
-  ctx.globalAlpha = 1;
-
-  ctx.fillStyle = ch.suitColor;
-  ctx.beginPath();
-  ctx.ellipse(x + size * 0.5, y + size * 0.96, size * 0.42, size * 0.28, 0, Math.PI, 0);
-  ctx.fill();
-
-  ctx.fillStyle = ch.accentColor;
-  ctx.fillRect(x + size * 0.34, y + size * 0.69, size * 0.32, size * 0.08);
-
-  ctx.fillStyle = ch.helmetColor;
-  ctx.beginPath();
-  ctx.arc(x + size * 0.5, y + size * 0.44, size * 0.27, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = ch.accentColor;
-  ctx.fillRect(x + size * 0.46, y + size * 0.17, size * 0.08, size * 0.18);
-
-  ctx.fillStyle = ch.skinTone;
-  ctx.beginPath();
-  ctx.roundRect(x + size * 0.31, y + size * 0.39, size * 0.38, size * 0.22, 6);
-  ctx.fill();
-
-  ctx.fillStyle = ch.visorColor;
-  ctx.beginPath();
-  ctx.roundRect(x + size * 0.28, y + size * 0.36, size * 0.44, size * 0.11, 4);
-  ctx.fill();
-
-  ctx.fillStyle = '#0f172a';
-  ctx.beginPath();
-  ctx.arc(x + size * 0.42, y + size * 0.51, size * 0.028, 0, Math.PI * 2);
-  ctx.arc(x + size * 0.58, y + size * 0.51, size * 0.028, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
-}
-
-function drawDriverBannerSlot(
-  ctx: CanvasRenderingContext2D,
-  ch: CharacterDef,
-  slotIndex: number,
-  kartImg?: HTMLImageElement,
-): void {
-  const col = slotIndex % BANNER_ATLAS_COLS;
-  const row = Math.floor(slotIndex / BANNER_ATLAS_COLS);
-  const w = 512;
-  const h = 204;
-  const sx = col * w;
-  const sy = row * h;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(sx, sy, w, h);
-  ctx.clip();
-
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(sx, sy, w, h);
-
-  ctx.fillStyle = ch.suitColor;
-  ctx.globalAlpha = 0.42;
-  ctx.beginPath();
-  ctx.moveTo(sx + 185, sy);
-  ctx.lineTo(sx + 250, sy);
-  ctx.lineTo(sx + 210, sy + h);
-  ctx.lineTo(sx + 145, sy + h);
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  ctx.fillStyle = ch.accentColor;
-  ctx.fillRect(sx, sy, w, 6);
-  drawCheckeredBar(ctx, sx, sy + h - 12, w, 12, 12);
-
-  const kX = sx + 14;
-  const kY = sy + 16;
-  const kW = 198;
-  const kH = 128;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(kX, kY, kW, kH, 12);
-  ctx.fillStyle = '#182232';
-  ctx.fill();
-  ctx.clip();
-  if (kartImg && kartImg.complete && kartImg.naturalWidth > 0) {
-    ctx.drawImage(kartImg, kX, kY, kW, kH);
-  } else {
-    ctx.fillStyle = ch.suitColor;
-    ctx.beginPath();
-    ctx.roundRect(kX + 34, kY + 56, 130, 34, 10);
-    ctx.fill();
-    ctx.fillStyle = '#0b1117';
-    ctx.beginPath();
-    ctx.arc(kX + 58, kY + 90, 17, 0, Math.PI * 2);
-    ctx.arc(kX + 142, kY + 90, 17, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = ch.helmetColor;
-    ctx.beginPath();
-    ctx.arc(kX + 94, kY + 48, 14, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-  ctx.strokeStyle = ch.accentColor;
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.roundRect(kX, kY, kW, kH, 12);
-  ctx.stroke();
-
-  drawDriverPortrait(ctx, ch, sx + 224, sy + 22, 86);
-  drawApexLogoMark(ctx, sx + w - 58, sy + 16, 42, 35);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 13px "Chakra Petch", sans-serif';
-  ctx.fillText(ch.callsign.toUpperCase(), sx + 322, sy + 40);
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'italic 800 26px "Chakra Petch", sans-serif';
-  ctx.fillText(ch.name.toUpperCase(), sx + 224, sy + 136);
-
-  ctx.fillStyle = ch.accentColor;
-  ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(ch.abilityName.toUpperCase(), sx + 224, sy + 160);
-
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = '700 11px "Chakra Petch", sans-serif';
-  ctx.fillText('APEX RIDGE GARAGE SPEC', sx + 16, sy + 164);
-
-  ctx.restore();
-}
-
-function drawLogoBannerSlot(ctx: CanvasRenderingContext2D, variant: 0 | 1): void {
-  const w = 512;
-  const h = 204;
-  const sx = variant * w;
-  const sy = 0;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(sx, sy, w, h);
-  ctx.clip();
-
-  const isLight = variant === 1;
-  ctx.fillStyle = isLight ? '#ffffff' : '#0f172a';
-  ctx.fillRect(sx, sy, w, h);
-
-  ctx.fillStyle = isLight ? '#db2777' : '#ec4899';
-  ctx.beginPath();
-  ctx.moveTo(sx + 340, sy);
-  ctx.lineTo(sx + 440, sy);
-  ctx.lineTo(sx + 390, sy + h);
-  ctx.lineTo(sx + 290, sy + h);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = isLight ? '#fce7f3' : '#1e293b';
-  ctx.beginPath();
-  ctx.moveTo(sx + 440, sy);
-  ctx.lineTo(sx + w, sy);
-  ctx.lineTo(sx + w, sy + h);
-  ctx.lineTo(sx + 390, sy + h);
-  ctx.closePath();
-  ctx.fill();
-
-  drawCheckeredBar(ctx, sx, sy, w, 12, 12);
-  drawCheckeredBar(ctx, sx, sy + h - 12, w, 12, 12);
-
-  drawApexLogoMark(ctx, sx + 26, sy + 40, 120, 100);
-
-  ctx.fillStyle = isLight ? '#0f172a' : '#f8fafc';
-  ctx.font = 'italic 800 48px "Chakra Petch", sans-serif';
-  ctx.fillText('APEX RIDGE', sx + 162, sy + 104);
-
-  ctx.fillStyle = isLight ? '#be185d' : '#f9a8d4';
-  ctx.font = '700 17px "Chakra Petch", sans-serif';
-  ctx.fillText('TANDEM DEATH RACE · GRAND PRIX', sx + 164, sy + 136);
-
-  ctx.restore();
-}
-
-function createBannerAtlasTexture(maxAniso: number): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(1024, 1024);
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, 1024, 1024);
-
-  drawLogoBannerSlot(ctx, 0);
-  drawLogoBannerSlot(ctx, 1);
-  CHARACTERS.slice(0, 8).forEach((ch, idx) => {
-    drawDriverBannerSlot(ctx, ch, idx + 2);
-  });
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(16, maxAniso);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** Redraws the 8 driver banner slots on `bannerAtlasMap` once Garage 3D kart thumbnails finish rendering. */
-export async function upgradeBannerAtlasWithThumbnails(
-  tex: THREE.CanvasTexture,
-  thumbnails: Record<string, string>,
-): Promise<void> {
-  if (typeof document === 'undefined' || typeof Image === 'undefined') return;
-  const canvas = tex.image as HTMLCanvasElement | undefined;
-  const ctx = canvas?.getContext?.('2d');
-  if (!canvas || !ctx) return;
-
-  await Promise.all(CHARACTERS.slice(0, 8).map(async (ch, idx) => {
-    const url = thumbnails[ch.id];
-    if (!url) return;
-    const img = new Image();
-    img.src = url;
-    await img.decode();
-    drawDriverBannerSlot(ctx, ch, idx + 2, img);
-    tex.needsUpdate = true;
-  }));
 }
 
 function hash2d(ix: number, iy: number): number {

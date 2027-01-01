@@ -68,7 +68,8 @@ const IMPACT_VERBS: Partial<Record<ImpactKind, string>> = {
 };
 
 export function formatWeaponOrAbilityLabel(source: CombatBroadcastSource, attackerCharId?: CharacterId): string {
-  if (source === 'cloakSpike' || source === 'caltrop') return 'Caltrop Phase';
+  if (source === 'cloakSpike') return getCharacter('sora').abilityName;
+  if (source === 'caltrop') return 'Caltrop Phase';
   if (source === 'turbo' || source === 'repair') {
     return getWeapon(source).name;
   }

@@ -1,3 +1,5 @@
+import { createBiomeTrees } from './biomeTrees';
+import { terrainSurface } from './sceneryTerrain';
 import * as THREE from 'three';
 import {
   FOCUS_PRESETS,
@@ -22,6 +24,7 @@ export interface SceneryPlacement {
   z: number;
   scale: number;
   yaw: number;
+  roadside?: boolean;
   zoneIdx: number;
 }
 
@@ -32,11 +35,14 @@ export interface BiomeSceneryLayout {
 
 export interface SceneryLodHandle {
   lod: THREE.LOD;
+  forestBatches?: THREE.InstancedMesh[];
+  treeLod?: THREE.LOD;
   zoneIdx: number;
 }
 
 const ZONES = 64;
 const CLIFF_RADIUS = 8.2;
+const SKY_CLIFF_HEIGHT = 56;
 const MAX_CLIFF_WIDTH = 1.25;
 
 // Bound every triangle in XZ, including the displaced base and the widest instance.
@@ -80,40 +86,46 @@ export function generateRoadsideSceneryPlacements(
   mapId: MapId,
   seed: number,
   zoneCount = 32,
+  heightAt = getTerrainHeightAt,
 ): BiomeSceneryLayout {
   const rand = mulberry32(seed);
   const trees: SceneryPlacement[] = [];
   const mountains: SceneryPlacement[] = [];
 
-  const targetTrees = mapId === 'pinecrest' ? 480 : mapId === 'cyberpunk' ? 210 : mapId === 'volcano' ? 190 : mapId === 'air' ? 195 : mapId === 'desert' ? 225 : 280;
-  const targetMountains = mapId === 'cyberpunk' ? 120 : 180;
-  const totalLen = TRACK_SAMPLES[TRACK_SAMPLES.length - 1].s;
+  const forest = mapId === 'pinecrest' || mapId === 'ice';
+  const urban = mapId === 'cyberpunk';
+  const targetMountains = urban ? 125 : mapId === 'air' ? 200 : 340;
+  const zoneForS = (s: number) => Math.min(zoneCount - 1, Math.floor(s / TRACK_TOTAL_LENGTH * zoneCount));
+  const dry = (x: number, y: number, z: number) => Number.isFinite(y) && !(mapId === 'pinecrest' && (
+    (Math.abs(x + 285) <= 210 && Math.abs(z + 2250) <= 310 && y <= 135) ||
+    (Math.abs(x + 108) <= 130 && Math.abs(z + 960) <= 240 && y <= 259)
+  ));
 
-  const zoneForS = (s: number) =>
-    Math.min(zoneCount - 1, Math.max(0, Math.floor((s / Math.max(1, totalLen)) * zoneCount)));
-
-  for (let i = 0; i < 1900 && trees.length < targetTrees; i++) {
-    const sp = TRACK_SAMPLES[Math.floor(rand() * (TRACK_SAMPLES.length - 4))];
-    if (sp.isBridge || sp.isTunnel) continue;
-    const side = rand() > 0.5 ? 1 : -1;
-    const minDist = mapId === 'cyberpunk' ? ROAD_HALF_WIDTH + 11.2 : ROAD_HALF_WIDTH + 10.6;
-    const spread = mapId === 'cyberpunk' ? 18 : 74;
-    const offset = side * (minDist + rand() * spread);
-    const tx = sp.pos.x + sp.right.x * offset;
-    const tz = sp.pos.z + sp.right.z * offset;
-    const { dist: checkDist, sample: checkSp } = getTrackDistanceToCenterline(tx, tz);
-    if (checkDist < ROAD_HALF_WIDTH + 10.2 || checkSp.isBridge || checkSp.isTunnel) continue;
-    const ty = getTerrainHeightAt(tx, tz);
-    if ((mapId === 'pinecrest' || mapId === 'ice') && ty < 138 && checkSp.isLakeView) continue;
-
-    trees.push({
-      x: tx,
-      y: ty,
-      z: tz,
-      scale: mapId === 'cyberpunk' ? 0.8 + rand() * 0.45 : 0.85 + rand() * 0.85,
-      yaw: rand() * Math.PI * 2,
-      zoneIdx: zoneForS(checkSp.s),
-    });
+  // Stagger rows along both verges. Correlated gaps form clearings instead of
+  // distributing trees uniformly across the valley or leaving whole bends bare.
+  const bands = forest ? 6 : urban ? 1 : 2;
+  const density = forest ? (mapId === 'ice' ? 0.59 : 0.73) : urban ? 0.58 : 0.32;
+  if (mapId !== 'air') {
+    for (const sp of TRACK_SAMPLES) {
+      if (sp.isBridge || sp.isTunnel) continue;
+      for (const side of [-1, 1]) {
+        const grove = Math.sin(sp.s * 0.062 + side * 2) + Math.cos(sp.s * 0.023 + side);
+        for (let band = 0; band < bands; band++) {
+          if (rand() > density + grove * 0.19) continue;
+          const offset = side * (ROAD_HALF_WIDTH + 10.7 + band * 7 + rand() * 5);
+          const along = (rand() - 0.5) * 3.1;
+          const x = sp.pos.x + sp.right.x * offset + sp.tangent.x * along;
+          const z = sp.pos.z + sp.right.z * offset + sp.tangent.z * along;
+          const { dist, sample } = getTrackDistanceToCenterline(x, z);
+          if (dist < ROAD_HALF_WIDTH + 10.2 || sample.isBridge || sample.isTunnel) continue;
+          const y = heightAt(x, z);
+          if (!dry(x, y, z) || (forest && sample.isLakeView && y < 138)) continue;
+          const scale = urban ? 0.85 + rand() * 0.48 : forest
+            ? 0.68 + rand() * 0.95 + band * 0.08 : 0.52 + rand() * 0.72;
+          trees.push({ x, y, z, scale, roadside: band < 2, yaw: rand() * Math.PI * 2, zoneIdx: zoneForS(sample.s) });
+        }
+      }
+    }
   }
 
   for (let i = 0; i < 1100 && mountains.length < targetMountains; i++) {
@@ -125,12 +137,17 @@ export function generateRoadsideSceneryPlacements(
     const mz = sp.pos.z + sp.right.z * side * dist;
     const { dist: checkDist, sample: checkSp } = getTrackDistanceToCenterline(mx, mz);
     if (checkDist < ROAD_HALF_WIDTH + 13.5 || checkSp.isBridge || checkSp.isTunnel) continue;
-    const my = getTerrainHeightAt(mx, mz);
+    const my = mapId === 'air' ? checkSp.pos.y - 5 - rand() * 23 : heightAt(mx, mz);
+    if (!dry(mx, my, mz)) continue;
     if ((mapId === 'pinecrest' || mapId === 'ice') && my < 136 && checkSp.isLakeView) continue;
 
     const scale = 0.9 + rand() * 1.45;
     // The ridge deformation is bounded by 1.6. Allow for the space between samples.
     if (checkDist < ROAD_HALF_WIDTH + 5 + CLIFF_RADIUS * 1.6 * MAX_CLIFF_WIDTH * scale) continue;
+    // On Skyway the cloud sea has no ground. Root trees on the flat summits.
+    if (mapId === 'air') {
+      trees.push({ x: mx, y: my, z: mz, scale: scale * 0.79, yaw: rand() * Math.PI * 2, zoneIdx: zoneForS(checkSp.s) });
+    }
     mountains.push({
       x: mx,
       y: my,
@@ -144,80 +161,11 @@ export function generateRoadsideSceneryPlacements(
   return { trees, mountains };
 }
 
-/** Sculpted root-flared curved bark trunk geometry. */
-function buildGnarledTrunkGeometry(height = 5.4, twist = 0.25): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.18, 0.54, height, 8, 5, false);
-  geo.translate(0, height * 0.5 - 0.6, 0);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const hRatio = Math.max(0, y / height);
-    const flare = y < 1.1 ? 1 + (1.1 - y) * 0.28 : 1;
-    const bendX = Math.sin(hRatio * Math.PI * 1.15) * twist;
-    const bendZ = Math.cos(hRatio * Math.PI * 0.9) * twist * 0.65;
-    pos.setXYZ(i, x * flare + bendX, y, z * flare + bendZ);
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Asymmetric crossed card bough cluster for high-detail focus-sphere pine/sakura/hemlock crowns. */
-function buildCrossedCrownGeometry(blossoms: boolean, simplified = false): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  let baseIdx = 0;
-
-  const tiers = blossoms ? [
-    { yBase: 2.0, w: 5.5, h: 3.5, planes: 4 },
-    { yBase: 3.5, w: 4.9, h: 3.1, planes: 3 },
-  ] : [
-    { yBase: 1.35, w: 6.2, h: 4.2, planes: 4 },
-    { yBase: 3.1, w: 5.4, h: 4.2, planes: 4 },
-    { yBase: 4.9, w: 4.1, h: 3.3, planes: 3 },
-    { yBase: 6.5, w: 2.5, h: 2.6, planes: 3 },
-  ];
-
-  for (const tier of tiers) {
-    const count = simplified ? 2 : tier.planes;
-    for (let p = 0; p < count; p++) {
-      const ang = (p / count) * Math.PI + tier.yBase * 0.3;
-      const cos = Math.cos(ang);
-      const sin = Math.sin(ang);
-      const hw = tier.w * 0.5;
-      const y0 = tier.yBase + Math.sin(ang * 7) * 0.22;
-      const y1 = y0 + tier.h;
-
-      const corners = [
-        [-hw, y0, 0],
-        [hw, y0, 0],
-        [hw * 0.88, y1, 0],
-        [-hw * 0.88, y1, 0],
-      ];
-      for (const [lx, ly, lz] of corners) {
-        positions.push(lx * cos - lz * sin, ly, lx * sin + lz * cos);
-        normals.push(-sin * 0.25, 0.94, cos * 0.25);
-      }
-      uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
-      indices.push(baseIdx, baseIdx + 1, baseIdx + 2, baseIdx, baseIdx + 2, baseIdx + 3);
-      baseIdx += 4;
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  return geo;
-}
-
 /** Displaced multi-ridge foreground cliff buttress geometry rooted deeply below local terrain. */
-function buildCliffButtressGeometry(radius = 8.5, height = 22): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(radius * 0.28, radius, height, 15, 7, false);
+function buildCliffButtressGeometry(sky: boolean, simplified = false): THREE.BufferGeometry {
+  const height = sky ? SKY_CLIFF_HEIGHT : 22;
+  const geo = new THREE.CylinderGeometry(CLIFF_RADIUS * (sky ? 0.52 : 0.28), CLIFF_RADIUS, height,
+    simplified ? 8 : 15, simplified ? 3 : 7);
   geo.translate(0, height * 0.5 - 4.2, 0);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -229,7 +177,7 @@ function buildCliffButtressGeometry(radius = 8.5, height = 22): THREE.BufferGeom
     const shelf = Math.floor((y + 4) / 5.5) * 0.18;
     const cap = Math.max(0, y / height);
     const relief = Math.sin(x * 1.1 + z * 0.8) * 2.3 + x * 0.56;
-    pos.setXYZ(i, x * (ridge + shelf * 0.08), y + cap * relief, z * (ridge - shelf * 0.05));
+    pos.setXYZ(i, x * (ridge + shelf * 0.08), sky ? y - height + 4.2 : y + cap * relief, z * (ridge - shelf * 0.05));
   }
   geo.computeVertexNormals();
   return geo;
@@ -287,6 +235,13 @@ function buildMassifRingGeometry(mapId: MapId): THREE.BufferGeometry {
 export function updateFocusSceneryLodTier(handles: SceneryLodHandle[], tier: FocusQualityTier): void {
   const { nearDist, midDist } = computeFocusLodDistances(tier);
   for (const h of handles) {
+    if (h.treeLod) h.treeLod.levels[1].distance = FOCUS_PRESETS[tier].innerRadius + 20;
+    if (h.forestBatches) {
+      const fraction = tier === 'low' ? 0.5 : tier === 'balanced' ? 0.82 : 1;
+      for (const batch of h.forestBatches) {
+        batch.count = Math.ceil(batch.instanceMatrix.count * fraction);
+      }
+    }
     if (h.lod.levels.length >= 2) {
       h.lod.levels[1].distance = nearDist;
     }
@@ -306,6 +261,7 @@ export function installBiomeFocusScenery(
   textures: ProceduralTexturePack,
   focusUniforms: InFocusUniformState | undefined,
   tier: FocusQualityTier = 'balanced',
+  terrain?: THREE.PlaneGeometry,
 ): { handles: SceneryLodHandle[]; dispose: () => void } {
   const disposables: Array<{ dispose: () => void }> = [];
   const own = <T extends { dispose: () => void }>(r: T): T => {
@@ -365,69 +321,12 @@ export function installBiomeFocusScenery(
   massifs.computeBoundingSphere();
   root.add(massifs);
 
-  // 2. Shared High-Detail Focus-Sphere Tree & Cliff Geometries / Materials
-  const trunkGeo = own(buildGnarledTrunkGeometry(mapId === 'cyberpunk' ? 4.6 : 5.6, mapId === 'volcano' ? 0.55 : 0.25));
-  const trunkColor =
-    mapId === 'volcano' ? 0x261c18 :
-    mapId === 'cyberpunk' ? 0x1e293b :
-    mapId === 'ice' ? 0x2f2925 :
-    mapId === 'desert' ? 0x7c5a3c :
-    mapId === 'air' ? 0x5c4738 :
-    0x4a3423;
-  const trunkMat = own(
-    applyInFocusMaterial(
-      new THREE.MeshStandardMaterial({
-        color: trunkColor,
-        map: textures.barkMap,
-        roughness: mapId === 'ice' ? 0.72 : 0.94,
-        metalness: 0.02,
-      }),
-      focusUniforms,
-      mapId === 'volcano' ? { mode: 'volcano', triplanar: true, emberCracks: true } : { mode: 'wood' },
-    ),
-  );
-
-  const hasCanopy = mapId !== 'volcano';
-  const crownGeo = hasCanopy ? own(buildCrossedCrownGeometry(mapId === 'cyberpunk')) : null;
-  const crownMat = hasCanopy
-    ? own(
-        applyInFocusMaterial(
-          new THREE.MeshStandardMaterial({
-            map: mapId === 'cyberpunk' ? textures.blossomBranchMap : textures.needleBranchMap,
-            alphaTest: 0.42,
-            side: THREE.DoubleSide,
-            roughness: mapId === 'ice' ? 0.62 : 0.88,
-            metalness: 0.02,
-            emissive: mapId === 'cyberpunk' ? new THREE.Color(0xdb2777) : new THREE.Color(0x000000),
-            emissiveIntensity: mapId === 'cyberpunk' ? 0.35 : 0,
-            envMapIntensity: mapId === 'ice' ? 0.45 : 0.16,
-          }),
-          focusUniforms,
-          {
-            mode: 'foliage',
-            windSway: true,
-            snowFrosted: mapId === 'ice',
-          },
-        ),
-      )
-    : null;
-
-  const planterGeo = mapId === 'cyberpunk' ? own(new THREE.CylinderGeometry(1.75, 1.95, 1.1, 8)) : null;
-  const planterMat = mapId === 'cyberpunk'
-    ? own(
-        applyInFocusMaterial(
-          new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.45 }),
-          focusUniforms,
-          { mode: 'metal' },
-        ),
-      )
-    : null;
-
-  const proxyCrownGeo = hasCanopy ? own(buildCrossedCrownGeometry(mapId === 'cyberpunk', true)) : null;
-  const proxyTrunkGeo = own(new THREE.CylinderGeometry(0.15, 0.48, 5.6, 5).translate(0, 2.2, 0));
+  const trees = createBiomeTrees(mapId, textures.treeLibrary, focusUniforms);
+  disposables.push(trees);
 
   // Sculpted foreground rocky mountain cliffs
-  const cliffGeo = own(buildCliffButtressGeometry(CLIFF_RADIUS, 22));
+  const cliffGeo = own(buildCliffButtressGeometry(mapId === 'air'));
+  const proxyCliffGeo = own(buildCliffButtressGeometry(mapId === 'air', true));
   const cliffColor =
     mapId === 'volcano' ? 0x3b2c27 :
     mapId === 'cyberpunk' ? 0x1c253a :
@@ -459,18 +358,24 @@ export function installBiomeFocusScenery(
 
 
   // 3. Group nearby instances into short stretches of road
+  const surface = terrain && terrainSurface(terrain);
+  const talus = surface && mapId !== 'cyberpunk' ? own(new THREE.DodecahedronGeometry(1)) : null;
   const zoneCount = ZONES;
   const layout = generateRoadsideSceneryPlacements(
     mapId,
     mapId === 'cyberpunk' ? 8813 : mapId === 'volcano' ? 9127 : mapId === 'ice' ? 5471 : mapId === 'air' ? 4391 : mapId === 'desert' ? 7649 : 6203,
     zoneCount,
+    surface,
   );
   const { nearDist, midDist } = computeFocusLodDistances(tier);
   const handles: SceneryLodHandle[] = [];
 
+  const zones = Array.from({ length: zoneCount }, (): BiomeSceneryLayout => ({ trees: [], mountains: [] }));
+  for (const tree of layout.trees) zones[tree.zoneIdx].trees.push(tree);
+  for (const rock of layout.mountains) zones[rock.zoneIdx].mountains.push(rock);
+
   for (let z = 0; z < zoneCount; z++) {
-    const zoneTrees = layout.trees.filter((t) => t.zoneIdx === z);
-    const zoneMtns = layout.mountains.filter((m) => m.zoneIdx === z);
+    const { trees: zoneTrees, mountains: zoneMtns } = zones[z];
     if (zoneTrees.length === 0 && zoneMtns.length === 0) continue;
 
     const anchorS = ((z + 0.5) / zoneCount) * TRACK_SAMPLES[TRACK_SAMPLES.length - 1].s;
@@ -482,54 +387,49 @@ export function installBiomeFocusScenery(
     const nearGroup = new THREE.Group();
     const midGroup = new THREE.Group();
     const farGroup = new THREE.Group();
+    const forestBatches: THREE.InstancedMesh[] = [];
+    let treeLod: THREE.LOD | undefined;
 
     if (zoneTrees.length > 0) {
-      const trunkInst = own(new THREE.InstancedMesh(trunkGeo, trunkMat, zoneTrees.length));
-      trunkInst.castShadow = true;
-      const crownInst =
-        crownGeo && crownMat ? own(new THREE.InstancedMesh(crownGeo, crownMat, zoneTrees.length)) : null;
-      const planterInst =
-        planterGeo && planterMat ? own(new THREE.InstancedMesh(planterGeo, planterMat, zoneTrees.length)) : null;
-      const proxyInst = own(new THREE.InstancedMesh(proxyTrunkGeo, trunkMat, zoneTrees.length));
-      const midCrown = proxyCrownGeo && crownMat
-        ? own(new THREE.InstancedMesh(proxyCrownGeo, crownMat, zoneTrees.length)) : null;
-      const tint = new THREE.Color();
-      if (crownInst) crownInst.castShadow = crownInst.receiveShadow = true;
-
-      zoneTrees.forEach((tp, idx) => {
-        const lx = tp.x - anchorPos.x;
-        const ly = tp.y - anchorPos.y;
-        const lz = tp.z - anchorPos.z;
-        dummy.position.set(lx, ly, lz);
-        dummy.rotation.set(0, tp.yaw, 0);
-        dummy.scale.setScalar(tp.scale);
-        dummy.updateMatrix();
-        trunkInst.setMatrixAt(idx, dummy.matrix);
-        crownInst?.setMatrixAt(idx, dummy.matrix);
-        proxyInst.setMatrixAt(idx, dummy.matrix);
-        midCrown?.setMatrixAt(idx, dummy.matrix);
-        const light = 0.82 + Math.sin(tp.yaw * 3.1) * 0.16;
-        tint.setRGB(light * (1 + 0.12 * Math.sin(tp.yaw)), light, light + 0.06);
-        crownInst?.setColorAt(idx, tint);
-        midCrown?.setColorAt(idx, tint);
-        if (planterInst) {
-          dummy.position.set(lx, ly + 0.35, lz);
-          dummy.scale.setScalar(tp.scale);
+      const forest = mapId === 'pinecrest' || mapId === 'ice';
+      if (forest) zoneTrees.sort((a, b) => b.scale - a.scale);
+      const stand = (level: Parameters<typeof trees.batch>[0], placements: SceneryPlacement[]) => {
+        const mesh = trees.batch(level, placements, lod.position);
+        if (forest) forestBatches.push(mesh);
+        return mesh;
+      };
+      midGroup.add(stand('Far', zoneTrees));
+      const verge = zoneTrees.filter(tree => tree.roadside !== false);
+      const hillside = zoneTrees.filter(tree => tree.roadside === false);
+      if (hillside.length) nearGroup.add(stand('Middle', hillside));
+      if (verge.length) {
+        // Only the first two rows can use the full model. Both levels retain
+        // exactly the same local positions and share the parent zone's culling.
+        treeLod = new THREE.LOD();
+        treeLod.addLevel(new THREE.Group().add(stand('Near', verge)), 0);
+        treeLod.addLevel(new THREE.Group().add(stand('Middle', verge)), FOCUS_PRESETS[tier].innerRadius + 20, 0.08);
+        nearGroup.add(treeLod);
+      }
+      // Scatter low rocks at the forest floor only in the near level.
+      if (talus && surface) {
+        const stones = own(new THREE.InstancedMesh(talus, cliffMat, Math.ceil(zoneTrees.length / 3)));
+        stones.name = 'Roadside scree';
+        for (let i = 0; i < stones.count; i++) {
+          const tree = zoneTrees[i * 3];
+          const size = 0.4 + 0.65 * Math.abs(Math.cos(tree.yaw * 2));
+          const x = tree.x + Math.sin(tree.yaw) * size;
+          const z = tree.z + Math.cos(tree.yaw) * size;
+          dummy.position.set(x - anchorPos.x, surface(x, z) - anchorPos.y, z - anchorPos.z);
+          dummy.rotation.set(0.3, tree.yaw, 0.2);
+          dummy.scale.set(size * 1.45, size * 0.78, size);
           dummy.updateMatrix();
-          planterInst.setMatrixAt(idx, dummy.matrix);
+          stones.setMatrixAt(i, dummy.matrix);
         }
-      });
-
-      [trunkInst, crownInst, planterInst, proxyInst, midCrown].forEach((m) => {
-        if (!m) return;
-        m.instanceMatrix.needsUpdate = true;
-        m.computeBoundingSphere();
-      });
-      nearGroup.add(trunkInst);
-      if (crownInst) nearGroup.add(crownInst);
-      if (planterInst) nearGroup.add(planterInst);
-      midGroup.add(proxyInst);
-      if (midCrown) midGroup.add(midCrown);
+        stones.computeBoundingSphere();
+        if (forest) forestBatches.push(stones);
+        stones.receiveShadow = true;
+        nearGroup.add(stones);
+      }
     }
 
     if (zoneMtns.length > 0) {
@@ -544,16 +444,20 @@ export function installBiomeFocusScenery(
         const lz = mp.z - anchorPos.z;
         dummy.position.set(lx, ly, lz);
         dummy.rotation.set(0, mp.yaw, 0);
-        dummy.scale.set(mp.scale * (MAX_CLIFF_WIDTH - (idx % 3) * 0.2), mp.scale, mp.scale * 0.9);
+        // Skyway peaks descend through the cloud floor at -45 even on the high pass.
+        const depth = mapId === 'air' ? Math.max(mp.scale, (mp.y + 50) / SKY_CLIFF_HEIGHT) : mp.scale;
+        dummy.scale.set(mp.scale * (MAX_CLIFF_WIDTH - (idx % 3) * 0.2), depth, mp.scale * 0.9);
         dummy.updateMatrix();
         cliffInst.setMatrixAt(idx, dummy.matrix);
         const tone = 0.80 + 0.36 * Math.abs(Math.sin(mp.yaw * 4));
         cliffInst.setColorAt(idx, rockTint.setRGB(tone, tone, tone * (0.96 + idx % 3 * 0.04)));
       });
       cliffInst.computeBoundingSphere();
-      // Reuse identical low-poly silhouettes across the focus boundary.
+      // Keep instance transforms and colors while reducing ridge subdivisions.
       nearGroup.add(cliffInst);
       const midCliffs = own(cliffInst.clone());
+      midCliffs.geometry = proxyCliffGeo;
+      midCliffs.computeBoundingSphere();
       midGroup.add(midCliffs);
     }
 
@@ -561,9 +465,11 @@ export function installBiomeFocusScenery(
     lod.addLevel(midGroup, nearDist, 0.08);
     lod.addLevel(farGroup, midDist, 0.08);
     root.add(lod);
-    handles.push({ lod, zoneIdx: z });
+    handles.push({ lod, zoneIdx: z, forestBatches, treeLod });
   }
 
+  trees.connect();
+  updateFocusSceneryLodTier(handles, tier);
   return {
     handles,
     dispose: () => disposables.forEach((d) => d.dispose()),

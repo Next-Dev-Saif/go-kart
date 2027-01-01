@@ -1,3 +1,4 @@
+import { installCloudBanks } from './cloudBanks';
 import * as THREE from 'three';
 import { installCaldera } from './caldera';
 import { installNewYear } from './newYear';
@@ -13,6 +14,7 @@ import {
   ROAD_HALF_WIDTH,
   START_S,
   TRACK_SAMPLES,
+  TRACK_TOTAL_LENGTH,
   getTerrainHeightAt,
   getTrackDistanceToCenterline,
   roadToWorld,
@@ -447,6 +449,7 @@ export function buildCyberpunkWorld(
 
   return {
     root,
+    terrain: terrainGeo,
     crates,
     boostPadMaterials,
     skySunDir,
@@ -850,6 +853,7 @@ export function buildVolcanoWorld(
 
   return {
     root,
+    terrain: terrainGeo,
     crates,
     boostPadMaterials,
     skySunDir,
@@ -1200,6 +1204,7 @@ export function buildIceWorld(
 
   return {
     root,
+    terrain: terrainGeo,
     crates,
     boostPadMaterials,
     skySunDir,
@@ -1498,7 +1503,7 @@ export function buildAirWorld(
         depthWrite: false,
       }),
     );
-    const sPos = sampleTrack(rand() * 4350).pos;
+    const sPos = sampleTrack(rand() * TRACK_TOTAL_LENGTH).pos;
     const sprite = new THREE.Sprite(mat);
     const isLowerSea = night || i < 65;
     sprite.position.set(
@@ -1836,6 +1841,7 @@ export function buildDesertWorld(
 
   return {
     root,
+    terrain: terrainGeo,
     crates,
     boostPadMaterials,
     skySunDir,
@@ -1884,23 +1890,23 @@ export function buildWorldByMapId(
       disposeBase();
     };
   }
-  // The night course has a dedicated city and open sky in place of terrestrial scenery.
-  if (mapId === 'horizon') return world;
-  const disposeDetail = addWorldDetail(world.root, mapId, textures, focusUniforms);
-  const scenery = installBiomeFocusScenery(world.root, mapId, textures, focusUniforms, focusQuality);
-  const crowdBanners = installFocusCrowdAndBanners(
-    world.root,
-    mapId,
-    textures,
-    focusUniforms,
-    focusQuality,
-  );
-  world.sceneryLods = [...scenery.handles, ...crowdBanners.handles];
+  const disposeClouds = installCloudBanks(world.root, mapId, textures.cloudMap, focusUniforms);
+  const disposeBaseWorld = world.dispose;
+  world.dispose = () => {
+    disposeClouds();
+    disposeBaseWorld();
+  };
+  // The night course has a continuous deck and no terrestrial terrain.
+  const crowdBanners = installFocusCrowdAndBanners(world.root, mapId, textures, focusUniforms, focusQuality);
+  const disposeDetail = mapId === 'horizon' ? undefined : addWorldDetail(world.root, mapId, textures, focusUniforms);
+  const scenery = mapId === 'horizon' ? undefined
+    : installBiomeFocusScenery(world.root, mapId, textures, focusUniforms, focusQuality, world.terrain);
+  world.sceneryLods = [...(scenery?.handles ?? []), ...crowdBanners.handles];
   const disposeWorld = world.dispose;
   world.dispose = () => {
     crowdBanners.dispose();
-    scenery.dispose();
-    disposeDetail();
+    scenery?.dispose();
+    disposeDetail?.();
     disposeWorld();
   };
   return world;

@@ -30,7 +30,7 @@ test('kart accelerates downhill, steers laterally, and clamps at guardrail', () 
 
   const startS = r.s;
   for (let i = 0; i < 60; i++) {
-    stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: true, drift: false }, 0.03, i * 0.03);
+    stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: true }, 0.03, i * 0.03);
   }
   assert.ok(r.s > startS + 20, 'Kart should move forward down the track');
   assert.ok(r.speed > 15, 'Kart should gain speed');
@@ -106,7 +106,7 @@ test('finish flag triggers and rankings sort finished racers ahead of active rac
   a.s = FINISH_S - 0.5;
   a.speed = 40;
   b.s = FINISH_S - 120;
-  const res = stepRacerPhysics(a, { throttle: true, brake: false, left: false, right: false, drift: false }, 0.04, 42.5);
+  const res = stepRacerPhysics(a, { throttle: true, brake: false, left: false, right: false }, 0.04, 42.5);
   assert.equal(res.finishedNow, true);
   assert.equal(a.finished, true);
   computeRanks([b, a]);
@@ -233,10 +233,10 @@ test('rocket hunts 1st place across long distance and flips intermediate and lea
   assert.ok(leader.speed < 30, 'Leader blast should heavily scrub speed');
 });
 
-test('hard cornering produces slip angle, body roll, pitch weight transfer, and manual drift mini-turbo', () => {
+test('hard cornering produces slip angle, body roll and pitch weight transfer', () => {
   const r = createRacerEntity({
     id: 'd1',
-    name: 'Drifter',
+    name: 'Driver',
     isPlayer: true,
     isAI: false,
     customization: DEFAULT_CUSTOMIZATION,
@@ -245,24 +245,20 @@ test('hard cornering produces slip angle, body roll, pitch weight transfer, and 
   r.speed = 38;
   r.prevSpeed = 38;
 
-  // Hold manual right drift for ~0.95s
+  // Steer right for ~0.95s
   for (let i = 0; i < 32; i++) {
-    stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: true, drift: true }, 0.03, i * 0.03);
+    stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: true }, 0.03, i * 0.03);
   }
-  assert.ok(r.driftIntensity > 0.7, 'Manual drift should build driftIntensity');
-  assert.ok(Math.abs(r.headingOffset) > 0.25, 'Kart should exhibit visible 3D yaw slip angle while drifting');
+  assert.ok(r.cornerIntensity > 0.5, 'Hard steering should increase cornering lean');
+  assert.ok(Math.abs(r.headingOffset) > 0.25, 'Kart should exhibit visible 3D yaw slip angle while cornering');
   assert.ok(Math.abs(r.bodyRoll) > 0.04, 'Kart chassis should visibly roll during cornering');
-  assert.ok(r.driftCharge >= 0.72, 'Holding drift should charge mini-turbo');
-
-  // Straighten out to release mini-turbo boost
-  const res = stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: false, drift: false }, 0.03, 1.0);
-  assert.equal(res.driftBoostTriggered, true, 'Releasing a charged drift should pop a mini-turbo boost');
-  assert.ok(r.boostTimer > 0.5, 'Mini-turbo boost timer should activate');
+  stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: false }, 0.03, 1.0);
+  assert.equal(r.boostTimer, 0, 'Straightening the kart should not spend or grant a boost');
 
   // Braking should produce positive nose-dive pitch weight transfer
   r.boostTimer = 0;
   for (let i = 0; i < 10; i++) {
-    stepRacerPhysics(r, { throttle: false, brake: true, left: false, right: false, drift: false }, 0.03, 1.1 + i * 0.03);
+    stepRacerPhysics(r, { throttle: false, brake: true, left: false, right: false }, 0.03, 1.1 + i * 0.03);
   }
   assert.ok(r.bodyPitch > 0.015, 'Braking should pitch kart nose downward');
 });
@@ -319,7 +315,7 @@ test('getting hit slows racer down and respawns with temporary shield that block
     const dt = 0.04;
     const steps = Math.ceil((dur + 0.15) / dt);
     for (let i = 0; i < steps; i++) {
-      const res = stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: false, drift: false }, dt, i * dt);
+      const res = stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: false }, dt, i * dt);
       if (res.respawnedNow) respawned = true;
     }
 
@@ -330,7 +326,7 @@ test('getting hit slows racer down and respawns with temporary shield that block
 
     // Advance past brief respawn invuln grace (0.5s) while shield remains active
     for (let i = 0; i < 15; i++) {
-      stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: false, drift: false }, dt, dur + 0.2 + i * dt);
+      stepRacerPhysics(r, { throttle: true, brake: false, left: false, right: false }, dt, dur + 0.2 + i * dt);
     }
     assert.ok(r.shieldTimer > 0.5, `${kind} temporary shield must remain active after respawn grace`);
 

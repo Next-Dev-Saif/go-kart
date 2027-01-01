@@ -137,8 +137,8 @@ export function animateDriver(
   // Rear Tandem Gunner Seat Animations (dedicated weapon specialist)
   const animKind = racer.weaponAnimTimer > 0 ? racer.weaponAnimKind : null;
   const activeKind = animKind ?? racer.heldWeapon;
-  const isBackThrow = activeKind === 'oil' || activeKind === 'ice' || activeKind === 'mine';
-  const isFwdLaunch = activeKind === 'rocket' || activeKind === 'sonic';
+  const isBackThrow = activeKind === 'oil';
+  const isFwdLaunch = activeKind === 'rocket' || activeKind === 'mine' || activeKind === 'ice' || activeKind === 'sonic';
 
   if (racer.crash) {
     const ca = racer.crash.age;

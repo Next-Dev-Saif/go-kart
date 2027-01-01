@@ -1,3 +1,6 @@
+/** Stable inventory slots keep old race recordings readable. V2 launches use distinct move IDs. */
+export const COMBAT_MOVES = { shock: 'interceptor', ice: 'skipDisc', sawblade: 'railReturn' } as const;
+export type CombatMove = typeof COMBAT_MOVES[keyof typeof COMBAT_MOVES];
 export type CharacterId = 'kira' | 'bram' | 'niko' | 'sora' | 'tessa' | 'dax' | 'mila' | 'reno';
 export type AbilityId =
   | 'gatling'
@@ -9,6 +12,23 @@ export type AbilityId =
   | 'mortar'
   | 'cryoNova';
 export type WeaponId = 'rocket' | 'oil' | 'shock' | 'turbo' | 'ice' | 'mine' | 'sonic' | 'repair';
+// Version 3 move names travel on the wire independently of the legacy equipment slots.
+export const TACTICS = {
+  markLane: 'rocket', smoke: 'oil', snare: 'mine', airCannon: 'sonic', pitDrone: 'repair', nitro: 'turbo',
+  burst: 'gatling', plate: 'ramPlow', convoy: 'cloakSpike', sling: 'harpoon',
+  gates: 'napalm', salvo: 'mortar', frost: 'cryoNova',
+} as const satisfies Record<string, WeaponId | AbilityId>;
+export type Tactic = keyof typeof TACTICS;
+export const lifetime = {
+  smoke: 4.4, snare: 9, airCannon: .53, pitDrone: 3, nitro: 1,
+  burst: .72, plate: 2, convoy: 2, sling: 1.1, gates: 5, salvo: .88, frost: 1.75, markLane: 2,
+} satisfies Record<Tactic, number>;
+
+export const DRIVER_MOVES = {
+  gatling: 'burst', ramPlow: 'plate', cloakSpike: 'convoy', harpoon: 'sling',
+  napalm: 'gates', mortar: 'salvo', cryoNova: 'frost',
+} as const satisfies Record<Exclude<AbilityId, 'sawblade'>, Tactic>;
+
 export type PaintId = 'crimson' | 'alpine' | 'solar' | 'graphite' | 'emerald' | 'pearl';
 export type WheelStyleId = 'rally' | 'aero' | 'offroad' | 'goldwire';
 export type SpoilerStyleId = 'gt' | 'twin' | 'ducktail' | 'rollbar';
@@ -85,7 +105,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#e8c2a0',
     abilityId: 'gatling',
     abilityName: 'Twin Hood Vulcan',
-    abilityDesc: 'Fire 12 rapid tracer rounds downrange to shred rival tires (2.2s)',
+    abilityDesc: 'Keep a rival between the barrels. Steer the stream of tracer rounds for 2.2 seconds.',
     abilityCooldown: 19,
     abilityDuration: 2.2,
     stats: { topSpeed: 9, accel: 8, handling: 7, weight: 5 },
@@ -102,7 +122,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#e5b999',
     abilityId: 'ramPlow',
     abilityName: 'Dreadnought Wedge',
-    abilityDesc: 'Deploy spiked steel ram plow: armor plating & catapults rivals on contact (2.8s)',
+    abilityDesc: 'Accelerate into a rival with an armored wedge. A direct hit launches their kart.',
     abilityCooldown: 20,
     abilityDuration: 2.8,
     stats: { topSpeed: 7, accel: 7, handling: 7, weight: 9 },
@@ -119,7 +139,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#c68d63',
     abilityId: 'sawblade',
     abilityName: 'Ricochet Ripper',
-    abilityDesc: 'Launch a heated buzzsaw that bounces off guardrails & severs rivals',
+    abilityDesc: 'Steer toward a rail and fire. The spinning blade banks across the road until it connects.',
     abilityCooldown: 21,
     abilityDuration: 1.0,
     stats: { topSpeed: 8, accel: 9, handling: 8, weight: 6 },
@@ -136,7 +156,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#ecd0b6',
     abilityId: 'cloakSpike',
     abilityName: 'Caltrop Phase',
-    abilityDesc: 'Cloak through hazards while ejecting tire-shredding steel caltrops (2.0s)',
+    abilityDesc: 'Phase through traffic for two seconds and scatter three clusters of tire spikes behind you.',
     abilityCooldown: 20,
     abilityDuration: 2.0,
     stats: { topSpeed: 8, accel: 8, handling: 10, weight: 4 },
@@ -153,7 +173,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#d9a985',
     abilityId: 'harpoon',
     abilityName: 'Winch Harpoon',
-    abilityDesc: 'Fire a magnetic tether up to 48m ahead: slingshot past & yank rival into a spin',
+    abilityDesc: 'Line up within 48 m. Hook a rival, spin them out and surge past on the winch.',
     abilityCooldown: 20,
     abilityDuration: 1.4,
     stats: { topSpeed: 8, accel: 9, handling: 7, weight: 5 },
@@ -170,7 +190,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#9c6b4e',
     abilityId: 'napalm',
     abilityName: 'Scorch Flamethrower',
-    abilityDesc: 'Fire dual rear scorchers & paint blazing napalm pools down the lane (2.4s)',
+    abilityDesc: 'Accelerate under twin rear flames. Leave a trail of burning fuel for anyone chasing you.',
     abilityCooldown: 22,
     abilityDuration: 2.4,
     stats: { topSpeed: 9, accel: 7, handling: 6, weight: 8 },
@@ -187,7 +207,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#f0cbb0',
     abilityId: 'mortar',
     abilityName: 'Shockwave Mortar',
-    abilityDesc: 'Lob an arcing cluster shell 26m ahead onto the racing line to blast leaders',
+    abilityDesc: 'Lob a shell 52 m ahead. The marked blast zone hits every rival within 6.2 m.',
     abilityCooldown: 19,
     abilityDuration: 0.7,
     stats: { topSpeed: 7, accel: 8, handling: 10, weight: 6 },
@@ -204,7 +224,7 @@ export const CHARACTERS: CharacterDef[] = [
     skinTone: '#d8ad8a',
     abilityId: 'cryoNova',
     abilityName: 'Shatter Mortar Beam',
-    abilityDesc: 'Detonate a 14m cryogenic shockwave & freeze nearby rival steering',
+    abilityDesc: 'Blast nearby rivals with a 14 m freezing pulse and leave ice in your wake.',
     abilityCooldown: 22,
     abilityDuration: 1.8,
     stats: { topSpeed: 8, accel: 7, handling: 8, weight: 7 },
@@ -213,13 +233,13 @@ export const CHARACTERS: CharacterDef[] = [
 ];
 
 export const WEAPONS: WeaponDef[] = [
-  { id: 'rocket', name: 'Homing Rocket', role: 'Hunts 1st Place', color: '#ef4444' },
-  { id: 'oil', name: 'Oil Slick', role: 'Rear Trap', color: '#a855f7' },
+  { id: 'rocket', name: 'Homing Rocket', role: 'Twin homing salvo', color: '#ef4444' },
+  { id: 'oil', name: 'Oil Slick', role: 'Rear spray', color: '#a855f7' },
   { id: 'shock', name: 'Shock Nova', role: 'Area Blast', color: '#38bdf8' },
   { id: 'turbo', name: 'Nitro Cell', role: 'Burst Boost', color: '#f59e0b' },
-  { id: 'ice', name: 'Cryo Spike', role: 'Freeze Trap', color: '#67e8f9' },
-  { id: 'mine', name: 'Plasma Mine', role: 'Proximity Blast', color: '#fb7185' },
-  { id: 'sonic', name: 'Sonic Horn', role: 'Forward Push', color: '#a3e635' },
+  { id: 'ice', name: 'Cryo Spike', role: 'Ice projectile', color: '#67e8f9' },
+  { id: 'mine', name: 'Plasma Mine', role: 'Arcing explosive', color: '#fb7185' },
+  { id: 'sonic', name: 'Sonic Horn', role: 'Sonic boom', color: '#a3e635' },
   { id: 'repair', name: 'Repair Kit', role: 'Clear & Guard', color: '#34d399' },
 ];
 

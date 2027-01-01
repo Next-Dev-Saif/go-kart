@@ -825,7 +825,7 @@ export class GameAudio {
 
   // Distinct, layered screeching missile launch sound + 7 other unique weapon sounds
   public playWeaponFire(
-    kind: WeaponId,
+    kind: WeaponId | 'interceptor' | 'skipDisc',
     worldPos?: SpatialVec3,
     spatialOpts?: SpatialAudioOptions,
   ): void {
@@ -902,6 +902,20 @@ export class GameAudio {
         break;
       }
 
+      case 'interceptor': {
+        // Rotor spin-up followed by a short acquisition chirp.
+        this.playNoise('bandpass', 180, 930, 2.1, .44, .11 * g, 0, t);
+        this.playTone(95, 290, .39, 'triangle', .12 * g, 0, t);
+        this.playTone(1120, 1750, .09, 'sine', .07 * g, .24, t);
+        break;
+      }
+
+      case 'skipDisc': {
+        this.playNoise('highpass', 5400, 1350, 1.3, .28, .12 * g, 0, t);
+        this.playTone(1540, 410, .31, 'triangle', .11 * g, .02, t);
+        break;
+      }
+
       case 'shock': {
         this.playTone(1950, 140, 0.42, 'sawtooth', 0.12 * g, 0, t);
         this.playTone(1480, 95, 0.36, 'square', 0.075 * g, 0.02, t);
@@ -970,9 +984,9 @@ export class GameAudio {
     const g = out.gainScale;
     switch (kind) {
       case 'gatling':
-        for (let b = 0; b < 4; b++) {
-          this.playNoise('bandpass', 1800, 620, 1.4, 0.06, 0.16 * g, b * 0.075, t);
-          this.playTone(220, 75, 0.06, 'sawtooth', 0.14 * g, b * 0.075, t);
+        for (let b = 0; b < 14; b++) {
+          this.playNoise('bandpass', 1800, 620, 1.4, 0.06, 0.16 * g, b * .16, t);
+          this.playTone(220, 75, 0.06, 'sawtooth', 0.14 * g, b * .16, t);
         }
         break;
       case 'ramPlow':

@@ -13,7 +13,6 @@ import {
   ShieldAlert,
   Skull,
   Snowflake,
-  Sparkles,
   Timer,
   Volume2,
   VolumeX,
@@ -157,11 +156,10 @@ export function RaceHud({
   const driver = getCharacter(activeDriverId);
   const item = hud.heldWeapon ? getWeapon(hud.heldWeapon) : null;
   const reveal = hud.pickupReveal ? getWeapon(hud.pickupReveal.weaponId) : null;
-  const ready = hud.abilityCooldown <= 0.05;
+  const ready = hud.abilityCooldown <= .05;
   const urgent = hud.bannerTone === 'hit' || hud.bannerTone === 'warn';
   const racing = hud.mode === 'playing';
   const charge = Math.max(0, Math.min(1, 1 - hud.abilityCooldown / Math.max(1, hud.abilityMaxCooldown)));
-  const driftReady = hud.driftCharge >= 0.72;
 
   return (
     <section className="race-hud" data-midnight={hud.currentMapId === 'horizon' && !!hud.edition} aria-label="Race instruments">
@@ -316,7 +314,6 @@ export function RaceHud({
       {racing && hud.tutorial?.active && onTutorialSkipDrill && onTutorialExitToMenu && onTutorialStartRealRace && (
         <TutorialRaceHud
           tutorial={hud.tutorial}
-          driftCharge={hud.driftCharge}
           weaponThumbnails={weaponThumbnails}
           abilityThumbnails={abilityThumbnails}
           onSkipDrill={onTutorialSkipDrill}
@@ -331,7 +328,7 @@ export function RaceHud({
             type="button"
             className={`loadout-slot ${ready ? 'is-ready' : ''}`}
             onClick={onTriggerAbility}
-            disabled={!racing || !ready || !!hud.abilityActiveLabel}
+            disabled={!racing || !ready}
             aria-label={`${driver.abilityName}: ${
               hud.abilityActiveLabel
                 ? 'active'
@@ -365,7 +362,7 @@ export function RaceHud({
             className={`loadout-slot ${item ? 'is-loaded' : ''}`}
             onClick={onTriggerWeapon}
             disabled={!racing || !item}
-            aria-label={item ? `Use ${item.name}` : 'Item slot empty, grab crate'}
+            aria-label={item ? [`Use ${item.name}`, hud.itemStatus].filter(Boolean).join(', ') : hud.itemStatus ?? 'Item slot empty, grab crate'}
           >
             <div className="slot-symbol-wrap">
               <WeaponReticleFrame loaded={!!item} />
@@ -381,7 +378,7 @@ export function RaceHud({
             </div>
             <div className="slot-content">
               <small>
-                <span>{item ? item.role : 'ITEM'}</span>
+                <span>{hud.itemStatus ?? item?.role ?? 'ITEM'}</span>
                 <kbd>SPACE</kbd>
               </small>
               <strong>{item?.name ?? 'Empty'}</strong>
@@ -395,22 +392,12 @@ export function RaceHud({
               {hud.boosting ? <Flame size={11} aria-hidden="true" /> : <Gauge size={11} aria-hidden="true" />}
               {hud.boosting ? 'BOOST' : 'DRIVE'}
             </span>
-            <div className="drift-readout">
-              <div className="drift-readout-head">
-                <span>DRIFT</span>
-                <strong>{driftReady ? <Sparkles size={11} aria-hidden="true" /> : 'Z'}</strong>
-              </div>
-              <div className="drift-readout-bar">
-                <i style={{ transform: `scaleX(${Math.min(1, hud.driftCharge / 0.72)})` }} />
-              </div>
-            </div>
           </div>
 
           <div className="speed-gauge-shell">
             <TachometerGauge
               speedKmh={hud.speedKmh}
               boosting={hud.boosting}
-              driftCharge={hud.driftCharge}
             />
             <div className="speed-gauge-center">
               <strong>{hud.speedKmh.toString().padStart(3, '0')}</strong>

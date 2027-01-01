@@ -11,7 +11,6 @@ import { AbilityIcon, WeaponIcon } from '../../GameIcons';
 
 interface TutorialRaceHudProps {
   tutorial: TutorialHudState;
-  driftCharge: number;
   weaponThumbnails?: Record<string, string>;
   abilityThumbnails?: Record<string, string>;
   onSkipDrill: () => void;
@@ -28,7 +27,6 @@ const CATEGORY_LABEL = {
 /** Non-blocking in-race guided briefing overlay for the interactive Proving Ground mock race. */
 export function TutorialRaceHud({
   tutorial,
-  driftCharge,
   weaponThumbnails = {},
   abilityThumbnails = {},
   onSkipDrill,
@@ -48,8 +46,7 @@ export function TutorialRaceHud({
           <span className="eyebrow">Proving Ground Cleared</span>
           <h2>Ready for the Grid</h2>
           <p>
-            You practiced Drift Boost, all 8 Track Weapons, and all 8 Driver Abilities on the live
-            circuit.
+            You practiced steering, all 8 track weapons, and all 8 driver abilities.
           </p>
           <div className="mock-tutor-complete-actions">
             <button type="button" className="action" onClick={onExitToMenu}>
@@ -141,13 +138,6 @@ export function TutorialRaceHud({
           <>
             <kbd>{drill.keyLabel}</kbd>
             <span>{drill.actionHint}</span>
-            {drill.targetKind === 'drift' && (
-              <i
-                className="mock-tutor-drift-bar"
-                style={{ '--charge': `${Math.min(100, Math.round((driftCharge / 0.72) * 100))}%` } as React.CSSProperties}
-                aria-hidden="true"
-              />
-            )}
           </>
         )}
       </div>

@@ -279,6 +279,7 @@ export function captureWeaponAndAbilityThumbnails(
 
     const cam = new THREE.PerspectiveCamera(32, 1, 0.05, 30);
     const rig = buildKartRig(DEFAULT_CUSTOMIZATION, {
+      combatProps: textures.combatProps,
       carbonMap: textures.carbonMap,
       tireTreadMap: textures.tireTreadMap,
       suitFabricMap: textures.suitFabricMap,
@@ -345,7 +346,7 @@ export function captureWeaponAndAbilityThumbnails(
       const url = readTargetToDataUrl(renderer, rt!, size, size, true);
       if (url) abilities[abId] = url;
       studio.remove(pivot);
-      disposeObjectTree(mesh);
+      if (abId !== 'ramPlow') disposeObjectTree(mesh);
     });
 
     rig.dispose();

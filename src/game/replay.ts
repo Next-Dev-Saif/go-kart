@@ -53,7 +53,7 @@ export interface ReplayRacerFrame {
   headingOffset: number;
   bodyRoll: number;
   bodyPitch: number;
-  driftIntensity: number;
+  driftIntensity: number; // Legacy recording key for corner intensity.
   crash?: import('./crash').Crash | null;
   spinTimer: number;
   flipTimer: number;
@@ -66,6 +66,7 @@ export interface ReplayRacerFrame {
   empFlashTimer: number;
   gatlingTimer?: number;
   harpoonTimer?: number;
+  nitroReserve?: boolean;
   heldWeapon: WeaponId | null;
   weaponAnimTimer: number;
   weaponAnimKind: WeaponId | null;
@@ -79,6 +80,9 @@ export interface ReplayFrame {
 }
 
 export type ReplayEventKind =
+  | 'round'
+  | 'tactic'
+  | 'flight'
   | 'boost'
   | 'ability'
   | 'rocket'
@@ -101,6 +105,9 @@ export type ReplayEventKind =
   | 'finish';
 
 export interface ReplayEvent {
+  round?: import('./attackRounds').Round;
+  action?: import('./tactics').TacticEvent;
+  flight?: import('./combatFlight').FlightEvent;
   t: number;
   kind: ReplayEventKind;
   s: number;
@@ -146,6 +153,7 @@ export interface ReplayData {
   mapId?: MapId;
   edition?: number;
   courseRevision?: number;
+  combatRevision?: number;
   racersMeta: ReplayRacerMeta[];
   frames: ReplayFrame[];
   events: ReplayEvent[];
@@ -187,7 +195,7 @@ function snapshotRacer(r: RacerEntity): ReplayRacerFrame {
     headingOffset: round(r.headingOffset, 1000),
     bodyRoll: round(r.bodyRoll, 1000),
     bodyPitch: round(r.bodyPitch, 1000),
-    driftIntensity: round(r.driftIntensity, 100),
+    driftIntensity: round(r.cornerIntensity, 100),
     crash: r.crash ? { ...r.crash } : null,
     spinTimer: round(r.spinTimer, 100),
     flipTimer: round(r.flipTimer, 100),
@@ -200,6 +208,7 @@ function snapshotRacer(r: RacerEntity): ReplayRacerFrame {
     empFlashTimer: round(r.empFlashTimer, 100),
     gatlingTimer: round(r.gatlingTimer, 100),
     harpoonTimer: round(r.harpoonTimer, 100),
+    nitroReserve: r.nitroReserve,
     heldWeapon: r.heldWeapon,
     weaponAnimTimer: round(r.weaponAnimTimer, 100),
     weaponAnimKind: r.weaponAnimKind,
@@ -295,6 +304,7 @@ export class ReplayRecorder {
       mapId: this.mapId,
       edition: this.edition,
       courseRevision: 1,
+      combatRevision: 4,
       racersMeta: this.racersMeta,
       frames: this.frames,
       events: this.events,
@@ -375,6 +385,7 @@ export function sampleReplayFrame(replay: ReplayData, t: number): ReplayRacerFra
       empFlashTimer: lerp(a.empFlashTimer, b.empFlashTimer, u),
       gatlingTimer: lerp(a.gatlingTimer ?? 0, b.gatlingTimer ?? 0, u),
       harpoonTimer: lerp(a.harpoonTimer ?? 0, b.harpoonTimer ?? 0, u),
+      nitroReserve: u < .5 ? a.nitroReserve : b.nitroReserve,
       heldWeapon: u < 0.5 ? a.heldWeapon : b.heldWeapon,
       weaponAnimTimer: lerp(a.weaponAnimTimer ?? 0, b.weaponAnimTimer ?? 0, u),
       weaponAnimKind: u < 0.5 ? (a.weaponAnimKind ?? null) : (b.weaponAnimKind ?? null),
@@ -417,6 +428,9 @@ export function computeActiveReplayEntities(
   const terminatedIds = new Set<string>();
   for (const ev of events) {
     if (ev.t > targetTime) break;
+    if (ev.action?.phase === 'miss') terminatedIds.add(ev.action.id);
+    if (ev.action?.phase === 'deflect' && ev.action.reference) terminatedIds.add(ev.action.reference);
+    if (ev.flight?.phase === 'intercept' && ev.flight.missileId) terminatedIds.add(ev.flight.missileId);
     if (ev.kind === 'impact' && ev.eventId && !ev.intermediate) {
       terminatedIds.add(ev.eventId);
     }
@@ -552,6 +566,11 @@ export function extractReplayMissiles(replay: ReplayData): ReplayMissileMeta[] {
 
   const endByEventId = new Map<string, { t: number; victimId: string | null }>();
   for (const ev of replay.events) {
+    if (ev.action?.phase === 'miss') endByEventId.set(ev.action.id, { t: ev.t, victimId: null });
+    if (ev.action?.phase === 'deflect' && ev.action.reference) endByEventId.set(ev.action.reference, { t: ev.t, victimId: null });
+    if (ev.flight?.phase === 'intercept' && ev.flight.missileId) {
+      endByEventId.set(ev.flight.missileId, { t: ev.t, victimId: null });
+    }
     if (ev.kind === 'impact' && ev.impactKind === 'rocket' && ev.eventId && !ev.intermediate) {
       endByEventId.set(ev.eventId, { t: ev.t, victimId: ev.victimId ?? null });
     }

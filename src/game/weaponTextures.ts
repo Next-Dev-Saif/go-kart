@@ -18,7 +18,7 @@ export function createWeaponTextures() {
     ctx.shadowColor = color;
     ctx.shadowBlur = 6;
     ctx.lineJoin = 'round';
-    const count = { oil: 26, shock: 9, ice: 18, sonic: 4, mine: 12, repair: 8, turbo: 22, rocket: 38 }[id];
+    const count = { oil: 26, shock: 4, ice: 8, sonic: 4, mine: 12, repair: 8, turbo: 22, rocket: 38 }[id];
     for (let i = 0; i < count; i++) {
       ctx.rotate(2 * Math.PI / count);
       const f = .5 + .5 * Math.sin(i * 71.53);
@@ -28,8 +28,9 @@ export function createWeaponTextures() {
       ctx.beginPath();
       switch (id) {
         case 'shock':
-          ctx.moveTo(0, 8);
-          for (let j = 1; j <= 8; j++) ctx.lineTo(10 * Math.sin(j * 27 + i), j * r / 8);
+          ctx.arc(0, 68, 29, 0, 2 * Math.PI);
+          ctx.moveTo(0, 39);
+          ctx.lineTo(0, 7);
           ctx.stroke();
           break;
         case 'sonic':
@@ -51,10 +52,8 @@ export function createWeaponTextures() {
           ctx.fillRect(-10, r - 3, 20, 6);
           break;
         case 'ice':
-          ctx.moveTo(-5, 37);
-          ctx.lineTo(7, r);
-          ctx.lineTo(5, 43);
-          ctx.fill();
+          ctx.arc(0, 0, i % 2 ? 82 : 54, 0, 0.64);
+          ctx.stroke();
           break;
         case 'turbo':
           ctx.arc(0, 0, r, 0, .19 + f * .27);

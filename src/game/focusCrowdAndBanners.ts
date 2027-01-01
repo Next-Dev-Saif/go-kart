@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { installGreeters, type CrowdBatch } from './tracksideCrowd';
 import { CHARACTERS } from './catalog';
 import {
   applyInFocusMaterial,
@@ -12,8 +12,10 @@ import {
   BANNER_ATLAS_COLS,
   BANNER_ATLAS_ROWS,
   BANNER_SLOT_COUNT,
-  type ProceduralTexturePack,
-} from './textures';
+  ARCH_ROWS,
+  createArchAtlas,
+} from './tracksideSigns';
+import type { ProceduralTexturePack } from './textures';
 import {
   FINISH_S,
   ROAD_HALF_WIDTH,
@@ -46,6 +48,8 @@ export interface SpectatorPlacement {
   yaw: number;
   scale: number;
   colorHex: number;
+  variant: number;
+  platformS: number;
   zoneIdx: number;
 }
 
@@ -65,7 +69,7 @@ export interface CrowdAndBannerLayout {
 }
 
 const ZONES = 64;
-const ARCH_STATIONS = [220, 540, 860, 1180, 1500, 1820, 2140, 2460, 2780, 3100, 3420, 3740, 4060];
+const PLATFORM_TOP = .29;
 const CROWD_PALETTE = [
   ...CHARACTERS.map((c) => new THREE.Color(c.suitColor).getHex()),
   ...CHARACTERS.map((c) => new THREE.Color(c.accentColor).getHex()),
@@ -85,35 +89,17 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Matches the exact shoulder shelf elevation from `buildShoulder` in `worldDetail.ts`. */
-function shoulderHeightAt(offsetFromRoad: number, s: number, side: number, map: MapId): number {
-  const width = map === 'cyberpunk' ? 2.3 : map === 'air' ? 2.4 : 4.5;
-  const edgeDrop = map === 'air' ? -0.95 : -4.2;
-  const variation = Math.sin(s * 0.23 + side) * Math.sin(s * 0.081);
-  const lip = map === 'ice' ? 0.25 + variation * 0.14 : map === 'cyberpunk' || map === 'air' ? 0 : variation * 0.065;
-
-  if (offsetFromRoad <= 1.45) {
-    const t = Math.max(0, Math.min(1, (offsetFromRoad + 0.02) / 1.47));
-    return -0.015 + (-0.025 - -0.015) * t;
-  }
-  if (offsetFromRoad <= 1.85) {
-    const t = (offsetFromRoad - 1.45) / 0.4;
-    return -0.025 + (lip - -0.025) * t;
-  }
-  const t = Math.max(0, Math.min(1, (offsetFromRoad - 1.85) / Math.max(0.1, width - 1.85)));
-  return lip + (edgeDrop - lip) * t;
-}
-
 /**
  * Deterministically generates trackside banners, across-road banner arches,
- * crowd barriers, and cheering spectator clusters across all 4 maps.
+ * crowd barriers, and cheering spectator clusters across all courses.
  */
 export function generateCrowdAndBannerLayout(
   mapId: MapId,
   zoneCount = ZONES,
 ): CrowdAndBannerLayout {
-  const seed =
-    mapId === 'cyberpunk' ? 7301 : mapId === 'volcano' ? 8429 : mapId === 'ice' ? 9157 : mapId === 'air' ? 5113 : mapId === 'desert' ? 4099 : 6143;
+  const seed = {
+    cyberpunk: 7301, volcano: 8429, ice: 9157, horizon: 9271, air: 5113, desert: 4099, pinecrest: 6143,
+  }[mapId];
   const rand = mulberry32(seed);
   const totalLen = TRACK_SAMPLES[TRACK_SAMPLES.length - 1].s;
   const zoneForS = (s: number) =>
@@ -124,23 +110,22 @@ export function generateCrowdAndBannerLayout(
   const spectators: SpectatorPlacement[] = [];
   const barriers: BarrierPlacement[] = [];
 
-  // 1. Overhead across-road banner arches (offset from START, FINISH, and cyberpunk holo-arches)
-  ARCH_STATIONS.forEach((s, idx) => {
+  // Horizon is a continuous suspended deck, tagged as a bridge for terrain culling.
+  const clear = (s: number) => {
     const sp = sampleTrack(s);
-    if (sp.isBridge || sp.isTunnel) return;
-    const slotIndex = idx % 3 === 0 ? idx % 2 : 2 + (idx % 8);
-    arches.push({
-      s,
-      slotIndex: slotIndex % BANNER_SLOT_COUNT,
-      zoneIdx: zoneForS(s),
-    });
-  });
+    return !sp.isTunnel && (!sp.isBridge || mapId === 'horizon');
+  };
+  const addArch = (s: number, slotIndex: number) => {
+    if (clear(s)) arches.push({ s, slotIndex, zoneIdx: zoneForS(s) });
+  };
+  for (let s = 220; s < FINISH_S - 1120; s += 320) addArch(s, arches.length % 3);
+  [1000, 500, 250].forEach((distance, i) => addArch(FINISH_S - distance, 3 + i));
 
-  // 2. Trackside banners & cheering clusters along road edges
+  let driverSeq = 0;
   let bannerSeq = 0;
   for (let s = 18; s < FINISH_S + 28; s += 62) {
-    const sp = sampleTrack(s);
-    if (sp.isBridge || sp.isTunnel) continue;
+    if (!clear(s) || arches.some(a => Math.abs(a.s - s) < 12) ||
+        Math.abs(s - START_S) < 4 || Math.abs(s - FINISH_S) < 5) continue;
 
     const nearStartOrFinish = s < START_S + 55 || s > FINISH_S - 95;
     const sides: Array<-1 | 1> = nearStartOrFinish
@@ -150,50 +135,49 @@ export function generateCrowdAndBannerLayout(
     for (const side of sides) {
       // Alternate between Apex Ridge logo banners (slots 0..1) and Driver/Kart banners (slots 2..9)
       const slotIndex =
-        bannerSeq % 4 === 0 ? (bannerSeq / 4) % 2 : 2 + (bannerSeq % 8);
+        bannerSeq % 4 === 0 ? (bannerSeq / 4) % 2 : 2 + (driverSeq++ % CHARACTERS.length);
       bannerSeq++;
 
-      const offset = 1.42;
-      const yOffset = shoulderHeightAt(offset, s, side, mapId);
+      const offset = 1.64;
+      const yOffset = .54;
       banners.push({
         s,
         lat: side * (ROAD_HALF_WIDTH + offset),
         yOffset,
         side,
-        yaw: side * -0.22,
+        yaw: side * -1.16,
         slotIndex: slotIndex % BANNER_SLOT_COUNT,
         zoneIdx: zoneForS(s),
       });
 
       // Crowd safety barrier & cheering spectator cluster adjacent to each banner
       const crowdCenterS = s + (side > 0 ? 7.5 : -7.5);
-      const crowdSp = sampleTrack(crowdCenterS);
-      if (crowdSp.isBridge || crowdSp.isTunnel) continue;
+      if (!clear(crowdCenterS - 3.5) || !clear(crowdCenterS + 3.5)) continue;
       const zIdx = zoneForS(crowdCenterS);
 
       barriers.push({
         s: crowdCenterS,
         lat: side * (ROAD_HALF_WIDTH + 1.32),
-        yOffset: shoulderHeightAt(1.32, crowdCenterS, side, mapId),
+        yOffset: PLATFORM_TOP,
         side,
         zoneIdx: zIdx,
       });
 
       const count = nearStartOrFinish ? 6 : 4 + Math.floor(rand() * 3);
+      const first = Math.floor(rand() * 5);
       for (let k = 0; k < count; k++) {
         const specS = crowdCenterS + (k - (count - 1) * 0.5) * 1.12 + (rand() - 0.5) * 0.28;
-        const specOff = 1.62 + (k % 2) * 0.22 + rand() * 0.14;
-        const specSp = sampleTrack(specS);
-        if (specSp.isBridge || specSp.isTunnel) continue;
-        const specY = shoulderHeightAt(specOff, specS, side, mapId);
+        const specOff = 1.95 + (k % 2) * .23 + rand() * .12;
         spectators.push({
           s: specS,
           lat: side * (ROAD_HALF_WIDTH + specOff),
-          yOffset: specY,
+          platformS: crowdCenterS,
+          variant: first + k,
+          yOffset: PLATFORM_TOP,
           yaw: (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + (rand() - 0.5) * 0.52,
           scale: 0.9 + rand() * 0.22,
           colorHex: CROWD_PALETTE[Math.floor(rand() * CROWD_PALETTE.length)],
-          zoneIdx: zoneForS(specS),
+          zoneIdx: zIdx,
         });
       }
     }
@@ -202,14 +186,15 @@ export function generateCrowdAndBannerLayout(
   return { banners, arches, spectators, barriers };
 }
 
-function getBannerAtlasRect(slotIndex: number): [number, number, number, number] {
-  const safe = ((slotIndex % BANNER_SLOT_COUNT) + BANNER_SLOT_COUNT) % BANNER_SLOT_COUNT;
-  const col = safe % BANNER_ATLAS_COLS;
-  const row = Math.floor(safe / BANNER_ATLAS_COLS);
-  const padU = 0.005;
-  const padV = 0.005;
-  const cellW = 1 / BANNER_ATLAS_COLS;
-  const cellH = 1 / BANNER_ATLAS_ROWS;
+function getBannerAtlasRect(slotIndex: number, arch = false): [number, number, number, number] {
+  const columns = arch ? 1 : BANNER_ATLAS_COLS;
+  const rows = arch ? ARCH_ROWS : BANNER_ATLAS_ROWS;
+  const col = slotIndex % columns;
+  const row = Math.floor(slotIndex / columns);
+  const cellW = 1 / columns;
+  const cellH = 1 / rows;
+  const padU = cellW * .009;
+  const padV = cellH * .035;
   return [
     col * cellW + padU,
     1 - (row + 1) * cellH + padV,
@@ -228,8 +213,9 @@ function createBannerMaterial(
       color: 0xffffff,
       roughness: 0.44,
       metalness: 0.08,
-      emissive: 0x0f172a,
-      emissiveIntensity: 0.16,
+      emissive: 0xffffff,
+      emissiveMap: atlasMap,
+      emissiveIntensity: .24,
     }),
     focusUniforms,
     { mode: 'metal', strength: 0.35 },
@@ -237,7 +223,7 @@ function createBannerMaterial(
 
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey?.() ?? 'standard';
-  mat.customProgramCacheKey = () => `${prevKey}:bannerAtlas_v1`;
+  mat.customProgramCacheKey = () => `${prevKey}:bannerAtlas_v2`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile.call(mat, shader, renderer);
     shader.vertexShader = shader.vertexShader
@@ -250,132 +236,12 @@ attribute vec4 aBannerRect;`,
         '#include <uv_vertex>',
         `#include <uv_vertex>
 #ifdef USE_MAP
-  vMapUv = vec2( aBannerRect.x + MAP_UV.x * aBannerRect.z, aBannerRect.y + MAP_UV.y * aBannerRect.w );
-#endif`,
-      );
-  };
-  mat.needsUpdate = true;
-  return mat;
-}
-
-/** Builds a single stylized cheering spectator geometry with vertex colors and animation masks. */
-function buildSpectatorGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const pushPart = (
-    geo: THREE.BufferGeometry,
-    colorHex: number,
-    cheerWeight: number,
-    clothMask: number,
-  ) => {
-    const count = geo.attributes.position.count;
-    const cols = new Float32Array(count * 3);
-    const c = new THREE.Color(colorHex);
-    const cheer = new Float32Array(count);
-    const cloth = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      cols[i * 3] = c.r;
-      cols[i * 3 + 1] = c.g;
-      cols[i * 3 + 2] = c.b;
-      cheer[i] = cheerWeight;
-      cloth[i] = clothMask;
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    geo.setAttribute('aCheerPart', new THREE.BufferAttribute(cheer, 1));
-    geo.setAttribute('aClothMask', new THREE.BufferAttribute(cloth, 1));
-    parts.push(geo);
-  };
-
-  // Legs (static grounded base)
-  for (const lx of [-0.1, 0.1]) {
-    pushPart(new THREE.CylinderGeometry(0.08, 0.07, 0.72, 6).translate(lx, 0.36, 0), 0x1e293b, 0.0, 0.0);
-  }
-  // Jacket torso (bounces slightly with cheer + accepts instanceColor)
-  pushPart(new THREE.CylinderGeometry(0.18, 0.15, 0.62, 8).translate(0, 1.03, 0), 0xffffff, 0.32, 1.0);
-  // Head (warm neutral skin tone, bounces with torso)
-  pushPart(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 1.5, 0), 0xf1c29b, 0.35, 0.0);
-  // Baseball cap / beanie crown (accepts instanceColor)
-  pushPart(new THREE.SphereGeometry(0.172, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 1.53, 0), 0xffffff, 0.35, 1.0);
-  // Raised cheering arms in V-pose (full arm-wave animation)
-  for (const side of [-1, 1]) {
-    const arm = new THREE.CylinderGeometry(0.055, 0.05, 0.56, 6);
-    arm.rotateZ(side * -0.52);
-    arm.translate(side * 0.28, 1.5, 0.04);
-    pushPart(arm, 0xffffff, 1.0, 1.0);
-
-    const hand = new THREE.SphereGeometry(0.062, 6, 6).translate(side * 0.41, 1.74, 0.04);
-    pushPart(hand, 0xf1c29b, 1.0, 0.0);
-  }
-
-  const merged = mergeGeometries(parts, false);
-  parts.forEach((p) => p.dispose());
-  return merged;
-}
-
-function createSpectatorMaterial(
-  focusUniforms: InFocusUniformState | undefined,
-): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.78,
-    metalness: 0.04,
-  });
-
-  if (!focusUniforms) return mat;
-
-  mat.customProgramCacheKey = () => 'focus_spectator_v1';
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uFocusCenter = focusUniforms.uFocusCenter;
-    shader.uniforms.uFocusInner = focusUniforms.uFocusInner;
-    shader.uniforms.uFocusOuter = focusUniforms.uFocusOuter;
-    shader.uniforms.uFocusFx = focusUniforms.uFocusFx;
-    shader.uniforms.uFocusTime = focusUniforms.uFocusTime;
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-uniform vec3 uFocusCenter;
-uniform float uFocusInner;
-uniform float uFocusOuter;
-uniform float uFocusFx;
-uniform float uFocusTime;
-attribute float aCheerPart;
-attribute float aClothMask;`,
-      )
-      .replace(
-        '#include <color_vertex>',
-        `#if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
-  vColor = vec4( 1.0 );
-#endif
-#ifdef USE_COLOR
-  vColor.rgb *= color;
-#endif
-#ifdef USE_INSTANCING_COLOR
-  vColor.rgb = mix( vColor.rgb, vColor.rgb * instanceColor.rgb, aClothMask );
-#endif`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-if ( uFocusFx > 0.5 && aCheerPart > 0.01 ) {
-  vec4 specWp = vec4( transformed, 1.0 );
-  #ifdef USE_INSTANCING
-    specWp = instanceMatrix * specWp;
+  vec2 printUv = abs(normal.z) > .5 ? MAP_UV : vec2(.01, .95);
+  vMapUv = aBannerRect.xy + printUv * aBannerRect.zw;
+  #ifdef USE_EMISSIVEMAP
+    vEmissiveMapUv = vMapUv;
   #endif
-  specWp = modelMatrix * specWp;
-  float specDist = distance( specWp.xyz, uFocusCenter );
-  float specFocus = 1.0 - smoothstep( uFocusInner, uFocusOuter, specDist );
-  if ( specFocus > 0.01 ) {
-    float phase = dot( specWp.xz, vec2( 0.73, 1.19 ) );
-    float jump = max( 0.0, sin( uFocusTime * 6.4 + phase ) );
-    transformed.y += jump * 0.16 * min( 1.0, aCheerPart * 2.4 ) * specFocus;
-    if ( aCheerPart > 0.75 ) {
-      float sideSign = position.x >= 0.0 ? 1.0 : -1.0;
-      transformed.y += sin( uFocusTime * 11.2 + phase * 1.3 + sideSign ) * 0.18 * specFocus;
-      transformed.x += cos( uFocusTime * 9.5 + phase ) * 0.07 * sideSign * specFocus;
-    }
-  }
-}`,
+#endif`,
       );
   };
   mat.needsUpdate = true;
@@ -384,7 +250,7 @@ if ( uFocusFx > 0.5 && aCheerPart > 0.01 ) {
 
 /**
  * Installs trackside banners, across-road overhead banner arches, crowd barriers, and
- * cheering spectators strictly inside spatial Focus-Sphere `THREE.LOD` zones across all 4 maps.
+ * cheering spectators strictly inside spatial Focus-Sphere `THREE.LOD` zones across all courses.
  */
 export function installFocusCrowdAndBanners(
   root: THREE.Group,
@@ -403,7 +269,9 @@ export function installFocusCrowdAndBanners(
   const { nearDist } = computeFocusLodDistances(tier);
 
   const bannerMat = own(createBannerMaterial(textures.bannerAtlasMap, focusUniforms));
-  const spectatorMat = own(createSpectatorMaterial(focusUniforms));
+  const archMat = typeof document === 'undefined' ? bannerMat : own(createBannerMaterial(
+    own(createArchAtlas(mapId, textures.bannerAtlasMap.anisotropy)), focusUniforms));
+  const batches: CrowdBatch[] = [];
 
   const postMat = own(
     applyInFocusMaterial(
@@ -416,12 +284,13 @@ export function installFocusCrowdAndBanners(
       { mode: 'metal' },
     ),
   );
+  const skyDeck = mapId === 'air' || mapId === 'horizon';
   const barrierMat = own(
     applyInFocusMaterial(
       new THREE.MeshStandardMaterial({
-        color: mapId === 'cyberpunk' ? 0x38bdf8 : mapId === 'volcano' ? 0xf97316 : mapId === 'air' ? 0x0ea5e9 : mapId === 'desert' ? 0xf59e0b : 0xf1f5f9,
-        emissive: mapId === 'cyberpunk' ? 0x0891b2 : mapId === 'air' ? 0x0284c7 : 0x000000,
-        emissiveIntensity: mapId === 'cyberpunk' || mapId === 'air' ? 0.35 : 0,
+        color: mapId === 'cyberpunk' ? 0x38bdf8 : mapId === 'volcano' ? 0xf97316 : skyDeck ? 0x0ea5e9 : mapId === 'desert' ? 0xf59e0b : 0xf1f5f9,
+        emissive: mapId === 'cyberpunk' ? 0x0891b2 : skyDeck ? 0x0284c7 : 0x000000,
+        emissiveIntensity: mapId === 'cyberpunk' || skyDeck ? 0.35 : 0,
         roughness: 0.42,
         metalness: 0.2,
       }),
@@ -433,11 +302,11 @@ export function installFocusCrowdAndBanners(
   // Shared geometries
   const boardGeoBase = own(new THREE.BoxGeometry(5.4, 2.0, 0.14));
   const archBoardGeoBase = own(new THREE.BoxGeometry(14.6, 2.15, 0.22));
-  const postGeo = own(new THREE.BoxGeometry(0.14, 2.8, 0.14));
+  const postGeo = own(new THREE.BoxGeometry(0.14, 3.3, 0.14));
   const archColGeo = own(new THREE.BoxGeometry(0.55, 7.6, 0.55));
   const archBeamGeo = own(new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 3.4, 0.48, 0.58));
   const barrierGeo = own(new THREE.BoxGeometry(0.14, 0.86, 6.2));
-  const spectatorGeo = own(buildSpectatorGeometry());
+  const platformGeo = own(new THREE.BoxGeometry(2.85, .72, 6.95));
 
   const dummy = new THREE.Object3D();
   const basis = new THREE.Matrix4();
@@ -447,7 +316,6 @@ export function installFocusCrowdAndBanners(
   const rightVec = new THREE.Vector3();
   const upVec = new THREE.Vector3();
   const backVec = new THREE.Vector3();
-  const colorTmp = new THREE.Color();
 
   const handles: SceneryLodHandle[] = [];
 
@@ -479,7 +347,7 @@ export function installFocusCrowdAndBanners(
       bannerMesh.receiveShadow = true;
 
       const rects = new Float32Array(zBanners.length * 4);
-      const postMesh = own(new THREE.InstancedMesh(postGeo, postMat, zBanners.length * 2));
+      const postMesh = own(new THREE.InstancedMesh(postGeo, postMat, zBanners.length * 4));
       postMesh.name = 'Banner stands';
       let postIdx = 0;
 
@@ -509,13 +377,25 @@ export function installFocusCrowdAndBanners(
 
         // Twin support posts at ±2.3m along banner local X
         for (const px of [-2.3, 2.3]) {
-          const offsetWorld = new THREE.Vector3(px, -0.5, 0).applyQuaternion(basisQuat);
+          const offsetWorld = new THREE.Vector3(px, -.66, -.13).applyQuaternion(basisQuat);
           dummy.position.set(
             pos.x - anchorPos.x + offsetWorld.x,
             pos.y - anchorPos.y + offsetWorld.y,
             pos.z - anchorPos.z + offsetWorld.z,
           );
           dummy.quaternion.copy(basisQuat);
+          dummy.scale.setScalar(1);
+          dummy.updateMatrix();
+          postMesh.setMatrixAt(postIdx++, dummy.matrix);
+
+          // Cantilever from the road edge to each upright, including on elevated decks.
+          const reach = Math.abs(b.lat + offsetWorld.dot(rightVec)) - ROAD_HALF_WIDTH;
+          dummy.position.copy(sp.pos).sub(lod.position)
+            .addScaledVector(rightVec, b.side * (ROAD_HALF_WIDTH + reach / 2))
+            .addScaledVector(backVec, offsetWorld.dot(backVec))
+            .addScaledVector(upVec, -.13);
+          dummy.quaternion.setFromRotationMatrix(basis);
+          dummy.scale.set((reach + .32) / .14, .32 / 3.3, 3.4);
           dummy.updateMatrix();
           postMesh.setMatrixAt(postIdx++, dummy.matrix);
         }
@@ -532,12 +412,12 @@ export function installFocusCrowdAndBanners(
     // 2. Across-Road Overhead Banner Arches
     if (zArches.length > 0) {
       const archGeo = own(archBoardGeoBase.clone());
-      const archBannerMesh = own(new THREE.InstancedMesh(archGeo, bannerMat, zArches.length));
+      const archBannerMesh = own(new THREE.InstancedMesh(archGeo, archMat, zArches.length));
       archBannerMesh.name = 'Overhead banner arches';
       archBannerMesh.castShadow = true;
 
       const archRects = new Float32Array(zArches.length * 4);
-      const colMesh = own(new THREE.InstancedMesh(archColGeo, postMat, zArches.length * 2));
+      const colMesh = own(new THREE.InstancedMesh(archColGeo, postMat, zArches.length * 4));
       const beamMesh = own(new THREE.InstancedMesh(archBeamGeo, postMat, zArches.length));
       let colIdx = 0;
 
@@ -561,7 +441,7 @@ export function installFocusCrowdAndBanners(
         dummy.updateMatrix();
         archBannerMesh.setMatrixAt(idx, dummy.matrix);
 
-        const [u0, v0, uW, vH] = getBannerAtlasRect(a.slotIndex);
+        const [u0, v0, uW, vH] = getBannerAtlasRect(a.slotIndex, true);
         archRects[idx * 4] = u0;
         archRects[idx * 4 + 1] = v0;
         archRects[idx * 4 + 2] = uW;
@@ -585,6 +465,12 @@ export function installFocusCrowdAndBanners(
           );
           dummy.updateMatrix();
           colMesh.setMatrixAt(colIdx++, dummy.matrix);
+          const shoe = roadToWorld(a.s, side * (ROAD_HALF_WIDTH + .69), -.14);
+          dummy.position.copy(shoe).sub(lod.position);
+          dummy.scale.set(3.45, .06, 2.1);
+          dummy.updateMatrix();
+          colMesh.setMatrixAt(colIdx++, dummy.matrix);
+          dummy.scale.setScalar(1);
         }
       });
 
@@ -600,6 +486,8 @@ export function installFocusCrowdAndBanners(
     if (zBarriers.length > 0) {
       const barMesh = own(new THREE.InstancedMesh(barrierGeo, barrierMat, zBarriers.length));
       barMesh.name = 'Crowd barriers';
+      const platforms = own(new THREE.InstancedMesh(platformGeo, postMat, zBarriers.length));
+      platforms.name = 'Spectator terraces';
       zBarriers.forEach((b, idx) => {
         const sp = sampleTrack(b.s);
         basis.makeBasis(
@@ -614,41 +502,32 @@ export function installFocusCrowdAndBanners(
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         barMesh.setMatrixAt(idx, dummy.matrix);
+        const deck = roadToWorld(b.s, b.side * (ROAD_HALF_WIDTH + 1.45), PLATFORM_TOP - .36);
+        dummy.position.set(deck.x - anchorPos.x, deck.y - anchorPos.y, deck.z - anchorPos.z);
+        dummy.updateMatrix();
+        platforms.setMatrixAt(idx, dummy.matrix);
       });
       barMesh.instanceMatrix.needsUpdate = true;
       barMesh.computeBoundingSphere();
-      nearGroup.add(barMesh);
+      nearGroup.add(barMesh, platforms);
     }
 
     // 4. Cheering Spectators Behind Barriers
     if (zSpecs.length > 0) {
-      const specMesh = own(new THREE.InstancedMesh(spectatorGeo, spectatorMat, zSpecs.length));
-      specMesh.name = 'Cheering spectators';
-      specMesh.castShadow = true;
-
-      zSpecs.forEach((spItem, idx) => {
-        const sp = sampleTrack(spItem.s);
-        basis.makeBasis(
-          rightVec.set(sp.right.x, sp.right.y, sp.right.z),
-          upVec.set(sp.up.x, sp.up.y, sp.up.z),
-          backVec.set(-sp.tangent.x, -sp.tangent.y, -sp.tangent.z),
-        );
+      const people = zSpecs.map(person => {
+        // Use the terrace frame for every pair of feet, even on banked bends.
+        const sp = sampleTrack(person.platformS);
+        basis.makeBasis(rightVec.copy(sp.right), upVec.copy(sp.up), backVec.copy(sp.tangent).negate());
         basisQuat.setFromRotationMatrix(basis);
-        localRot.setFromAxisAngle(yAxis, spItem.yaw);
-        basisQuat.multiply(localRot);
-
-        const pos = roadToWorld(spItem.s, spItem.lat, spItem.yOffset);
-        dummy.position.set(pos.x - anchorPos.x, pos.y - anchorPos.y, pos.z - anchorPos.z);
-        dummy.quaternion.copy(basisQuat);
-        dummy.scale.setScalar(spItem.scale);
+        dummy.quaternion.copy(basisQuat).multiply(localRot.setFromAxisAngle(yAxis, person.yaw));
+        const feet = roadToWorld(person.platformS, person.lat, person.yOffset);
+        dummy.position.copy(feet).addScaledVector(backVec, person.platformS - person.s);
+        dummy.position.sub(lod.position);
+        dummy.scale.setScalar(person.scale);
         dummy.updateMatrix();
-        specMesh.setMatrixAt(idx, dummy.matrix);
-        specMesh.setColorAt(idx, colorTmp.setHex(spItem.colorHex));
+        return { matrix: dummy.matrix.clone(), color: person.colorHex, variant: person.variant };
       });
-      specMesh.instanceMatrix.needsUpdate = true;
-      if (specMesh.instanceColor) specMesh.instanceColor.needsUpdate = true;
-      specMesh.computeBoundingSphere();
-      nearGroup.add(specMesh);
+      batches.push({ group: nearGroup, people });
     }
 
     lod.addLevel(nearGroup, 0);
@@ -657,6 +536,7 @@ export function installFocusCrowdAndBanners(
     handles.push({ lod, zoneIdx: z });
   }
 
+  own(installGreeters(textures.greeters, batches, focusUniforms));
   return {
     handles,
     dispose: () => disposables.forEach((d) => d.dispose()),

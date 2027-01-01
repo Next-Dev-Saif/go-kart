@@ -32,7 +32,7 @@ export interface TutorialDrill {
   weaponId?: WeaponId;
   characterId?: CharacterId;
   abilityId?: AbilityId;
-  targetKind: 'drift' | 'weapon' | 'ability';
+  targetKind: 'steer' | 'weapon' | 'ability';
   dwellSeconds: number;
 }
 
@@ -57,7 +57,7 @@ const WEAPON_SPECS: Array<{
     id: 'rocket',
     formation: 'ahead_far',
     instruction:
-      'Twin homing rockets climb above traffic and dive onto the leader ahead.',
+      'Twin rockets dive onto the leaders. To dodge an incoming missile, leave its marked lane.',
     actionHint: 'Launch Twin Rockets',
     dwellSeconds: 1.85,
   },
@@ -89,24 +89,24 @@ const WEAPON_SPECS: Array<{
     id: 'oil',
     formation: 'chase_behind',
     instruction:
-      'Drops a slippery slick directly behind you to spin out close tailgaters.',
-    actionHint: 'Drop Oil Trap',
+      'Spray oil backward to spin out a pursuer. Miss and the oil stays on the road.',
+    actionHint: 'Spray Oil Slick',
     dwellSeconds: 1.65,
   },
   {
     id: 'ice',
-    formation: 'chase_behind',
+    formation: 'ahead_close',
     instruction:
-      'Plants a frost crystal behind your tires that chills and locks rival steering.',
-    actionHint: 'Set Cryo Spike',
+      'Aim down the lane and fire a Cryo Spike. A missed spike freezes the road where it lands.',
+    actionHint: 'Fire Cryo Spike',
     dwellSeconds: 1.65,
   },
   {
     id: 'mine',
-    formation: 'chase_behind',
+    formation: 'ahead_far',
     instruction:
-      'Arms an explosive proximity mine on the asphalt for pursuing opponents.',
-    actionHint: 'Arm Plasma Mine',
+      'Launch a mine ahead of a rival. The ring marks the blast area. A miss leaves a live mine.',
+    actionHint: 'Launch Plasma Mine',
     dwellSeconds: 1.7,
   },
   {
@@ -183,14 +183,14 @@ function buildDrills(): TutorialDrill[] {
       category: 'mechanics',
       categoryIndex: 1,
       categoryTotal: 1,
-      title: 'Drive & Drift Boost',
+      title: 'Steering basics',
       subtitle: 'Auto-Throttle Active · A/D Steer · S Brake',
       instruction:
-        'Throttle is automatic downhill. Steer into a bend with A/D while holding Z, then release to fire a Drift Boost.',
-      keyLabel: 'Z',
-      actionHint: 'Hold Z while turning, then release',
+        'Your kart accelerates automatically. Steer left or right with A/D or the arrow keys. Hold S to brake.',
+      keyLabel: 'A / D',
+      actionHint: 'Steer left or right',
       formation: 'open',
-      targetKind: 'drift',
+      targetKind: 'steer',
       dwellSeconds: 1.5,
     },
   ];

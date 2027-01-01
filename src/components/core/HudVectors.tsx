@@ -4,22 +4,18 @@ interface TachometerGaugeProps {
   speedKmh: number;
   maxSpeedKmh?: number;
   boosting: boolean;
-  driftCharge: number;
 }
 
 /**
  * Sculptural 240-degree motorsport tachometer dial with redline zone,
- * rotating boost turbine ring, live needle, and integrated drift slip arc.
+ * rotating boost turbine ring and live needle.
  */
 export function TachometerGauge({
   speedKmh,
   maxSpeedKmh = 230,
   boosting,
-  driftCharge,
 }: TachometerGaugeProps) {
   const ratio = Math.max(0, Math.min(1, speedKmh / maxSpeedKmh));
-  const driftRatio = Math.max(0, Math.min(1, driftCharge / 0.72));
-  const driftReady = driftCharge >= 0.72;
 
   const cx = 74;
   const cy = 74;
@@ -38,15 +34,11 @@ export function TachometerGauge({
   const nx2 = cx + Math.cos(needleRad) * 62;
   const ny2 = cy + Math.sin(needleRad) * 62;
 
-  const driftR = 44;
-  const driftCirc = 2 * Math.PI * driftR;
-  const driftSpan = (102 / 360) * driftCirc;
-  const driftFill = driftSpan * driftRatio;
 
   return (
     <svg
       viewBox="0 0 148 148"
-      className={`hud-tach-svg ${boosting ? 'is-boosting' : ''} ${driftReady ? 'is-drift-ready' : ''}`}
+      className={`hud-tach-svg ${boosting ? 'is-boosting' : ''}`}
       aria-hidden="true"
     >
       <defs>
@@ -170,29 +162,6 @@ export function TachometerGauge({
         strokeLinecap="round"
       />
 
-      {/* Drift charge lower arc */}
-      <circle
-        cx={cx}
-        cy={cy}
-        r={driftR}
-        fill="none"
-        stroke="rgba(255,255,255,0.1)"
-        strokeWidth="4"
-        strokeLinecap="round"
-        strokeDasharray={`${driftSpan} ${driftCirc}`}
-        transform={`rotate(39 ${cx} ${cy})`}
-      />
-      <circle
-        cx={cx}
-        cy={cy}
-        r={driftR}
-        fill="none"
-        stroke={driftReady ? '#ff7b1c' : '#ffd23f'}
-        strokeWidth="4"
-        strokeLinecap="round"
-        strokeDasharray={`${driftFill} ${driftCirc}`}
-        transform={`rotate(39 ${cx} ${cy})`}
-      />
     </svg>
   );
 }

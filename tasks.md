@@ -2,10 +2,42 @@
 
 Updated: 2027-01-01
 
+## Combat revision 4
+- [ ] Restore classic pickups and specials, keep the missile dive, and add moving shots, impacts and counterplay. Update training, AI, multiplayer and replay. Syntax checks only.
+
+## Direct combat controls
+- [x] Afterburn Gates and Frost Wake now activate directly. Updated bot decisions, removed the Z/Ctrl charge input and gauges, and replaced the opening drill with steering practice. Preserved normal cornering and the existing replay format.
+- [x] Syntax parsing passed for edited TypeScript, TSX and CSS. No tests, type check, build or browser run.
+
+## Trackside greeters and signage
+- [x] Adapted the five player characters into [shared greeter models](public/models/tandem/README.md) with player textures, clothing tints and baked wave poses. Added trackside terraces, barriers and focus-based animation across all seven maps.
+- [x] Reworked driver signs with kart previews, names and abilities for all eight drivers. Added a separate wide layout for course names and remaining distance. Angled boards toward approaching racers and added deck supports.
+- [x] TypeScript and Blender script syntax passed. No automated tests, type check, browser run or build.
+- [ ] Manual review pending for crowd poses, texture alignment, sign readability at speed, and frame rate in the focus sphere.
+
+## Combat rollout, revision 3
+- [x] Implemented Smoke Canister, Magnetic Snare, Air Cannon, Pit Drone, two-charge Nitro and dodgeable missile dives. Added Burst Lance, Rebound Plate, Ghost Convoy, Draft Sling, Afterburn Gates, Split Salvo and Frost Wake.
+- [x] Added three [CC0 props](public/models/combat/CREDITS.md), updated HUD controls, previews, bot decisions and training drills. Added room validation, one-use plate deflection and replay reconstruction for the new actions.
+- [x] Syntax parsing passed for changed combat TS and TSX files. No automated tests, type check, build or browser run.
+- [ ] Manual review pending for lane warnings, defense ordering, direct activation, online latency, performance and replay seeks. See [combat plan](Weapons-and-Abilities-Plan.md).
+
+## First playable combat set
+- [x] Implemented Interceptor Drone, Skip Disc and Rail Return with [CC0 props](public/models/combat/CREDITS.md), new launch cues, bot decisions, pickup weights and training drills. Retained inventory slot IDs for older recordings and added separate combat revision 2 flight events.
+- [x] Added server-side one-use interception, client-owned disc and rail collisions, and flight reconstruction on replay seeks. Syntax-only parsing passed for the edited TS and TSX files. No tests, type check, build or browser run for this pass.
+- [ ] Manual driving review pending per the [rollout plan](Weapons-and-Abilities-Plan.md). Check one save against a twin salvo, skipping a trap before a disc hit, catching versus missing the banked blade, and replay seeks.
+
+## Roadside scenery and combat planning
+
+- [x] Added terrain grounding, denser placement, distance budgets and cloud banks across seven maps.
+- [x] Replaced crossed foliage cards and procedural trees with five textured CC0 models. [Asset sources and Blender reductions](public/models/trees/CREDITS.md) document the three mesh levels. The renderer caches models for races and map previews. Midnight Horizon keeps its open skyline.
+- [x] Wrote the [weapons and abilities plan](Weapons-and-Abilities-Plan.md) covering all eight pickups, eight drivers, counterplay and rollout.
+- [x] Checked TypeScript syntax with esbuild. No automated tests, type check, build or browser verification for this revision per request.
+- [ ] Manual follow-up when requested — review close passes, tree transitions, preview loading and frame rate on each quality preset.
+
 ## Active Task: Interactive Mock-Race Proving Ground Tutorial (17 Live Drills)
 
 ### 🟢 Completed
-- [x] Replaced modal UI tutorial with an in-engine **Interactive Mock-Race Proving Ground** in [tutorial.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/tutorial.ts) + [tutorial.test.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/tutorial.test.ts): 1 General Mechanics drill (`Drive & Drift Boost`), 8 individual Track Weapon mock drills (`rocket`, `turbo`, `sonic`, `shock`, `oil`, `ice`, `mine`, `repair`), and 8 individual Special Ability mock drills (`gatling`, `ramPlow`, `sawblade`, `cloakSpike`, `harpoon`, `napalm`, `mortar`, `cryoNova`).
+- [x] Replaced modal UI tutorial with an in-engine **Interactive Mock-Race Proving Ground** in [tutorial.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/tutorial.ts) + [tutorial.test.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/tutorial.test.ts): 1 General Mechanics drill (`Steering basics`), 8 individual Track Weapon mock drills (`rocket`, `turbo`, `sonic`, `shock`, `oil`, `ice`, `mine`, `repair`), and 8 individual Special Ability mock drills (`gatling`, `ramPlow`, `sawblade`, `cloakSpike`, `harpoon`, `napalm`, `mortar`, `cryoNova`).
 - [x] Implemented live mock-race simulation in [GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts): `startTutorialRace()`, `skipTutorialDrill()`, `exitTutorialRace()`, dynamic Training Drone target formations (`open`, `ahead_far`, `ahead_close`, `flank_near`, `chase_behind`), live kart/driver rig switching for all 8 abilities with original customization restoration, track loop safety, and post-action showcase dwell timer.
 - [x] Built lightweight [TutorialRaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/TutorialRaceHud.tsx), wired into [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), auto-launched first-visit players straight into the mock race in [App.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/App.tsx) (bypassed on `?autostart=1`), wired `Guide` replay in [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), removed old modal `TutorialOverlay.tsx` / `RaceCoachPill.tsx`, and added responsive styles in [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css).
 - [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (68/68 pass, 0 failures).
@@ -93,7 +125,7 @@ Updated: 2027-01-01
 ### 🟢 Completed
 - [x] Updated global CSS design tokens and component rules in [src/index.css](file:///Users/saifsapple/Documents/Work/go-kart/src/index.css), [loading.css](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/loading.css), and [ability-burst.css](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/ability-burst.css) so every UI panel, card, button, badge, input, modal, and HUD module uses `rgba(0, 0, 0, 0.8)` / dark alpha glass surfaces (`backdrop-filter: blur(12px)`) with tactile hover/active animations, specular sheen sweeps, and `prefers-reduced-motion` support.
 - [x] Created modular vector HUD artwork ([HudVectors.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/HudVectors.tsx)) and shared card texture registry ([CardBackgrounds.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/CardBackgrounds.ts)).
-- [x] Redesigned [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), [Minimap.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/Minimap.tsx), [VoiceCalloutPill.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/VoiceCalloutPill.tsx), and [ReplayOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/replay/ReplayOverlay.tsx) with custom vector telemetry (240° radial tachometer + redline + boost turbine + drift arc, checkered rank crest, radial ability charge ring, weapon targeting reticle, countdown gantry ring, GPS radar minimap with directional chevron) and `lucide-react` icons (replacing Unicode arrows and raw glyphs).
+- [x] Redesigned [RaceHud.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceHud.tsx), [Minimap.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/Minimap.tsx), [VoiceCalloutPill.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/VoiceCalloutPill.tsx), and [ReplayOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/replay/ReplayOverlay.tsx) with custom vector telemetry (240° radial tachometer + redline + boost turbine, checkered rank crest, radial ability charge ring, weapon targeting reticle, countdown gantry ring, GPS radar minimap with directional chevron) and `lucide-react` icons (replacing Unicode arrows and raw glyphs).
 - [x] Redesigned [GarageOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/garage/GarageOverlay.tsx), [TitleScreen.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/TitleScreen.tsx), [LobbyOverlay.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/lobby/LobbyOverlay.tsx), [MapSelectorModal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/MapSelectorModal.tsx), [RaceDialogs.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/race/RaceDialogs.tsx), [LoadingSplash.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/page-sections/title/LoadingSplash.tsx), [Modal.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/components/core/Modal.tsx), and [App.tsx](file:///Users/saifsapple/Documents/Work/go-kart/src/App.tsx) with full-bleed background imagery on all Garage/Title/Lobby/Track cards, `rgba(0, 0, 0, 0.8)` scrims, `data-lenis-prevent="true"` scroll safety, and `lucide-react` icons.
 - [x] Verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
 
@@ -111,7 +143,7 @@ Updated: 2027-01-01
 
 ### 🟢 Completed
 - [x] Fixed 3D missile attitude & climb/dive physics via C1-smooth `stepLoftedRocketFlight` ([physics.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/physics.ts)) and velocity-aligned quaternion orientation `orientRocketAlongFlight` with slerp smoothing ([GameEngine.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/GameEngine.ts)) + synchronized `replay.ts` & `replay.test.ts`.
-- [x] Synchronized all Air-map kart-attached & weapon VFX (`shield`, `discharge`, `rocket` launches/impacts, `sonic`, `shock`, `turbo`, `repair`, `gatling`, `ramPlow`, `harpoon` cables, `napalm` flames, `cryoNova`, drift smoke, `respawn`, `wall` sparks, and obstacle hits) to the flying kart's live hover height via `getKartHoverHeight` & `racerWorldPos` in `src/game/GameEngine.ts`.
+- [x] Synchronized all Air-map kart-attached & weapon VFX (`shield`, `discharge`, `rocket` launches/impacts, `sonic`, `shock`, `turbo`, `repair`, `gatling`, `ramPlow`, `harpoon` cables, `napalm` flames, `cryoNova`, cornering smoke, `respawn`, `wall` sparks, and obstacle hits) to the flying kart's live hover height via `getKartHoverHeight` & `racerWorldPos` in `src/game/GameEngine.ts`.
 - [x] Upgraded `RaceCamera.update` ([raceCamera.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/raceCamera.ts)) to sample vertical road `slope` & `slopeCurvature`, separate vertical chase tracking damping (`22/s`), enforce road-clearance minimums, and apply flying `hoverOffset` from `GameEngine.updateRaceCamera`.
 - [x] Added slope & hover camera regression tests in [raceRefinement.test.ts](file:///Users/saifsapple/Documents/Work/go-kart/src/game/raceRefinement.test.ts) and verified `npm run lint`, `npm run build`, and `node --import tsx --test src/game/*.test.ts` (67/67 pass).
 
@@ -392,7 +424,7 @@ race, garage, and replay continue to use the same kart factory and dimensions.
 Acceptance: left/right steering signs agree across input, wheel angle, steering wheel,
 and motion; inside wheel turns farther; straight-line tires roll at distance/radius;
 no tire hovering or road penetration in ordinary driving. Existing collision,
-finish, ability, drift, and mini-turbo behavior remains covered by tests.
+finish and ability behavior remains covered by tests.
 
 ### 3. Build a closer, calmer racing camera
 
@@ -524,7 +556,7 @@ and readable at increased text size.
   run the production build when requested and consult exact-version documentation
   before using unfamiliar APIs.
 - [ ] Prepare manual scenarios for all four maps, eight characters, customization
-  extremes, every camera, boost/drift/brake, hit/flip recovery, pickups, pause/restart,
+  extremes, every camera, boost/brake, hit/flip recovery, pickups, pause/restart,
   multiplayer, replay seeks/speeds, keyboard focus, and reduced motion.
 - [ ] Leave browser verification to the user unless explicitly asked to perform it,
   as required by `Agent-execution-guide.md`. Visual acceptance criteria remain

@@ -34,7 +34,6 @@ interface TitleScreenProps {
 const CONTROL_BINDINGS = [
   { keys: 'A / D', label: 'Steer' },
   { keys: 'S', label: 'Brake / Reverse' },
-  { keys: 'Z', label: 'Drift Boost' },
   { keys: 'E', label: 'Driver Ability' },
   { keys: 'Space', label: 'Fire Item' },
   { keys: 'C', label: 'Camera View' },

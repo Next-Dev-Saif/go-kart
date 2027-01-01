@@ -483,7 +483,7 @@ export const CRASH_PROFILES: Record<ImpactKind, CrashProfile> = {
     fxHex: 0xfacc15,
     fxSecondaryHex: 0xffedd5,
     emissiveHex: 0xeab308,
-    bannerText: 'SLICED BY RIPPER!',
+    bannerText: 'RICOCHET HIT!',
     bannerTone: 'hit',
   },
   caltrop: {
